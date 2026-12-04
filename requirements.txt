@@ -1,0 +1,6 @@
+# 本机实测版本（2026-12-03 已装好，正常情况无需 pip install）
+fastapi==0.139.0
+uvicorn==0.46.0
+pydantic==2.12.5
+# sqlite3 = Python 标准库（libsqlite3 3.50.4），无额外依赖
+# Chart.js 4.4.7 UMD 已本地化：static/vendor/chart.umd.min.js（205,889B）—— 页面不引 CDN

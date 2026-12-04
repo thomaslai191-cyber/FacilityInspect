@@ -1,0 +1,10 @@
+#  vendored 库与二进制必须逐字节保真（autocrlf=true 会把 LF 换成 CRLF，破坏 provenance 校验）
+static/vendor/* -text
+*.png binary
+*.db binary
+*.gz binary
+*.md text eol=lf
+*.py text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.sh text eol=lf

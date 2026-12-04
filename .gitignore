@@ -1,0 +1,25 @@
+
+# 本机临时件
+# 运行产物与数据：不进版本库（数据备份走 scripts/backup.sh -> backups/）
+*.pyc
+*.tmp
+.DS_Store
+.venv/
+__pycache__/
+backups/
+data/*.db
+data/*.db-journal
+data/*.db-shm
+data/*.db-wal
+data/*.log
+logs/
+node_modules/
+tmp/
+# 内部工单 构建产物与打包环境（不进版本库）
+dist/
+build/
+.venv-build/
+*.spec
+# 发布资产走 GitHub Release，不进 git 对象（17MB）
+release/*.zip
+config.ini

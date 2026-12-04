@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>管理台 · 厂务设备</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header>
+  <h1>管理台</h1>
+  <span class="muted" id="d"></span>
+  <nav>
+    <a href="/entry">录入</a>
+    <a href="/chart">图表</a>
+    <a href="/dashboard" class="on">管理</a>
+  </nav>
+</header>
+<main>
+  <div class="card row" style="justify-content:space-between">
+    <span>角色：<strong id="role"></strong> <span class="muted">（仅区分权限，未做真认证；上线位置见 README）</span></span>
+    <button class="sm" id="toggle">切换为管理者</button>
+  </div>
+
+  <div class="card">
+    <strong>今日未填报</strong>
+    <div id="unfilled" style="margin-top:6px"></div>
+    <strong style="display:block;margin-top:10px">今日已填报</strong>
+    <div id="filled" class="muted" style="margin-top:4px"></div>
+  </div>
+
+    <div class="card">
+    <strong>各设备最后一次提交</strong>
+    <span class="muted">（离线补交的也算；时间按本机浏览器时区显示）</span>
+    <table style="margin-top:6px"><thead><tr><th>设备</th><th>最后提交</th><th>最新填报日</th></tr></thead><tbody id="lastSub"></tbody></table>
+  </div>
+
+  <div class="card">
+    <strong>过去 7 天超范围事件（按台数降序，点设备名看趋势）</strong>
+    <table style="margin-top:6px"><thead><tr><th>设备</th><th>编号</th><th style="text-align:right">超范围次数</th></tr></thead>
+      <tbody id="ovr"></tbody></table>
+  </div>
+
+  <div class="card">
+    <strong>各设备关键读数快照（每台第 1 个检查项）</strong>
+    <table style="margin-top:6px"><thead><tr><th>设备</th><th>项目</th><th>基准</th><th>最新值</th><th>日期</th><th>判定</th><th></th></tr></thead>
+      <tbody id="snap"></tbody></table>
+  </div>
+  <div class="card" id="master">
+    <div class="row" style="justify-content:space-between">
+      <strong>机器资料（可自编辑）</strong><span class="muted" id="masterHint"></span>
+    </div>
+    <div class="row" style="margin:8px 0 4px">
+      <button class="sm" id="addEq">＋ 加一台设备</button>
+      <button class="sm" id="addItem">＋ 加一个检查项</button>
+      <label class="muted"><input type="checkbox" id="showOff"> 显示已停用</label>
+    </div>
+    <div class="muted" style="margin:2px 0 6px">这里的"删除"一律是<b>软停用</b>（is_active=0）：列表与录入页不再出现，历史读数照旧可查——真删会让读数断链。</div>
+    <table><thead><tr><th>设备</th><th>编号</th><th>类别</th><th>位置</th><th>项数</th><th>状态</th><th></th></tr></thead><tbody id="eqTbl"></tbody></table>
+    <div style="height:8px"></div>
+    <table><thead><tr><th>检查项</th><th>属于</th><th>单位</th><th>基准 / 选项</th><th>类型</th><th>状态</th><th></th></tr></thead><tbody id="itTbl"></tbody></table>
+  </div>
+  <div id="msg"></div>
+</main>
+<dialog id="md">
+  <div class="card">
+    <strong id="mdTitle">编辑</strong>
+    <div id="mdBody" style="margin-top:8px"></div>
+    <div class="row" style="margin-top:10px">
+      <button class="primary" id="mdSave">保存</button>
+      <button onclick="document.getElementById('md').close()">取消</button>
+    </div>
+    <div id="mdErr" style="color:#991b1b;margin-top:6px;font-size:14px"></div>
+  </div>
+</dialog>
+<dialog id="ed">
+  <div class="card">
+    <strong id="edTitle">改基准</strong>
+    <div class="muted" style="margin:4px 0 8px">改完该检查项已存读数的超范围标记会自动重算（app.py 的 recalc）。</div>
+    <label class="muted">min_safe</label><input type="number" step="any" id="minv">
+    <label class="muted" style="display:block;margin-top:6px">max_safe</label><input type="number" step="any" id="maxv">
+    <label class="muted" style="display:block;margin-top:6px">处置文案</label><textarea id="actv" rows="3"></textarea>
+    <div class="row" style="margin-top:10px">
+      <button class="primary" id="save">保存（PUT）</button>
+      <button onclick="document.getElementById('ed').close()">取消</button>
+    </div>
+  </div>
+</dialog>
+<script src="/static/master.js"></script>
+<script>
+let role = localStorage.getItem('pi_role') || 'tech', editing = null;
+const $ = s => document.querySelector(s);
+function flash(kind, html){ $('#msg').innerHTML = '<div class="result '+kind+'">'+html+'</div>'; }
+const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function paintRole(){ $('#role').textContent = role === 'manager' ? '管理者（可改基准）' : '填报人（只读）';
+  $('#toggle').textContent = role === 'manager' ? '切换为填报人' : '切换为管理者'; load(); loadMaster(); }
+function refresh(){ load(); loadMaster(); }
+async function load(){
+  const d = await (await fetch('/api/dashboard')).json();
+  $('#d').textContent = d.date;
+  $('#unfilled').innerHTML = d.unfilled_today.length
+    ? d.unfilled_today.map(e=>`<span class="badge no" style="display:inline-block;margin:3px 6px 3px 0;padding:6px 10px;border-radius:99px">
+        ${esc(e.name)} ${esc(e.code)} · 未填 ${e.items_missing} 项</span>`).join('')
+    : '<span class="badge yes" style="padding:6px 10px;border-radius:99px">全部已填 ✓</span>';
+  $('#filled').innerHTML = d.filled_today.map(e=>`${esc(e.name)} ${e.items_today}/${e.items_total}`).join(' ｜ ') || '—';
+  // F2 附带：各设备最后一次提交时间（UTC 存值，按浏览器本地时区显示）
+  const allSub = (d.unfilled_today || []).concat(d.filled_today || []);
+  $('#lastSub').innerHTML = allSub.map(e=>{
+    const raw = e.last_reading_at;
+    let shown = '从没提交过', ago = '';
+    if (raw) {
+      const d2 = new Date(raw.indexOf('Z') >= 0 ? raw : raw + 'Z');
+      shown = d2.toLocaleString('zh-CN', {hour12: false});
+      const h = (Date.now() - d2.getTime()) / 3600000;
+      ago = h < 1 ? ('（' + Math.max(1, Math.round(h * 60)) + ' 分钟前）')
+          : h < 48 ? ('（' + Math.round(h) + ' 小时前）') : ('（' + Math.round(h / 24) + ' 天前）');
+    }
+    return `<tr><td>${esc(e.name)} <small class="muted">${esc(e.code)}</small></td>
+      <td>${esc(shown)} <span class="muted">${esc(ago)}</span></td>
+      <td class="muted">最新填报日 ${esc(e.last_reading_date || '—')}</td></tr>`;
+  }).join('');
+  $('#ovr').innerHTML = d.out_of_range_by_equipment_7d.map(e=>
+    `<tr><td><a href="/chart?equipment_id=${e.id}">${esc(e.name)}</a></td><td>${esc(e.code)}</td>
+     <td class="num ${e.out_of_range_7d?'tick n':''}">${e.out_of_range_7d}</td></tr>`).join('');
+  $('#snap').innerHTML = d.latest_snapshot.map(s=>
+    `<tr data-eq="${s.equipment_id}"><td>${esc(s.equipment)} <small class="muted">${esc(s.code)}</small></td>
+     <td>${esc(s.item_name)}</td>
+     <td class="muted">${esc(s.min_safe)} – ${esc(s.max_safe)} ${esc(s.unit||'')}</td>
+     <td class="num">${s.value_number==null?esc(s.value_text):esc(s.value_number)+(s.unit?' '+esc(s.unit):'')}</td>
+     <td class="muted">${esc(s.reading_date||'—')}</td>
+     <td class="tick ${s.is_out_of_range?'n':'y'}">${s.is_out_of_range?'✗':'✓'}</td>
+     <td>${role==='manager'?`<button class="sm" data-edit="${s.check_item_id}" data-lo="${esc(s.min_safe)}" data-hi="${esc(s.max_safe)}" data-act="" data-name="${esc(s.equipment)}·${esc(s.item_name)}">改</button>`:''}</td></tr>`).join('');
+  document.querySelectorAll('#snap [data-edit]').forEach(b=>{
+    b.onclick = async ()=>{
+      const items = (await (await fetch('/api/equipment/'+b.closest('tr').dataset.eq+'/items')).json()).items;
+      const it = items.find(x=>x.id===+b.dataset.edit) || {};
+      openEdit(it, b.dataset.name);
+    };
+  });
+}
+function openEdit(it, name){
+  editing = it.id;
+  $('#edTitle').textContent = '改基准：' + (name || ('检查项 #' + it.id));
+  $('#minv').value = it.min_safe == null ? '' : it.min_safe;
+  $('#maxv').value = it.max_safe == null ? '' : it.max_safe;
+  $('#actv').value = it.out_of_range_action || '';
+  $('#ed').showModal();
+}
+$('#save').onclick = async ()=>{
+  if (!editing) return;
+  const body = {out_of_range_action: $('#actv').value};
+  if ($('#minv').value !== '') body.min_safe = Number($('#minv').value);
+  if ($('#maxv').value !== '') body.max_safe = Number($('#maxv').value);
+  try {
+    const r = await fetch('/api/check-items/' + editing, {method:'PUT',
+      headers:{'Content-Type':'application/json','X-Role': role === 'manager' ? 'manager':'tech'},
+      body: JSON.stringify(body)});
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.detail || ('HTTP '+r.status));
+    $('#ed').close();
+    $('#msg').innerHTML = `<div class="result ok">已保存：${esc(j.updated.item_name)} 基准 ${j.updated.min_safe} – ${j.updated.max_safe}；
+      重算 ${j.readings_recalculated} 条历史读数的超范围标记。
+      <a href="/chart?equipment_id=${j.updated.equipment_id}">到图表看带区变化</a></div>`;
+    load();
+  } catch (e) { $('#msg').innerHTML = `<div class="result bad">保存失败：${esc(e.message)}</div>`; }
+};
+$('#toggle').onclick = ()=>{ role = role === 'manager' ? 'tech' : 'manager'; localStorage.setItem('pi_role', role); paintRole(); };
+paintRole(); bindMasterButtons();   // 初次加载也要绑（12-04 踩过：replace 打到 toggle 回调里，页面首开无按钮）
+</script>
+</body>
+</html>
