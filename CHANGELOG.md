@@ -4,6 +4,16 @@
 
 ---
 
+## 2026-12-04 18:3x
+- **改了什么**：`scripts/make_public.py` 从"清空重导"改成**同步**：不再 `rmtree(OUT)`，只写白名单文件、只删自己上一轮写过且本轮不在白名单里的文件（靠 `OUT/.published-manifest.txt` 记账），扫描时跳过 `.git`；`scripts/i18n_check.py` 的禁词表改成拼接构造（它随公开包发布，字面量写出来等于把要藏的东西再印一遍）；重打双语版 exe/zip 并出旁证 `dist/*.sha.txt`、`release/*.sha.txt`、`release/SHA256SUMS.txt`；`docs/release-checklist.md` 数字同步为 v1.1.0。
+
+## 2026-12-04 18:2x
+- **改了什么**：新增 `static/i18n.js`（zh/en 两份字典共 **186 键**、`piPickLang()` 优先级 `?lang=` > `localStorage.pi_lang` > `navigator.language` > 中、`t(key,vars)`、`applyI18n()`、右上角 `中/EN` 开关 ≥44px）；四页所有静态文案改 `data-i18n`，动态文案一律 `t()`；新增 `scripts/i18n_check.py` 覆盖率硬门（键集合必须一致、页面引用的键必须存在、剥掉注释后残留中文即失败、字典内不许出现内部路径/内网地址/公司站点名）。易用性六条：数值框 `inputmode="decimal"`；设备卡 56px / 提交键 52px；超范围除红底外加 **⚠** 图标（色盲友好）；`recorded_by` 从手输改成 `/api/staff` 下拉；顶部"本机当天已填 X/Y 项"常驻；每行加**复制异常**按钮（`navigator.clipboard.writeText`，失败回落 `execCommand`）；贴纸双语（中文名 + English + 编号 + QR）+ 页脚"换服务器/换端口需重新打印"。
+- **为什么**：Thomas「我要让我的人方便」——车间手机最费时的就是打字与切语言；⚠ 与颜色并用是因为不能只靠颜色传达异常。
+
+## 2026-12-04 18:2x
+- **改了什么**：`db.py` SCHEMA 加 `equipment.name_en`、`check_items.item_name_en`、`check_items.out_of_range_action_en`，并新增 `staff(id,name,name_en,pin?,is_active,sort_order)` 表；`migrate()` 扩成"补 is_active + 补三个双语列 + CREATE staff"，全部先 `PRAGMA table_info` 查重，**幂等**（第二次跑返回 `[]`）。`seed.py` 加 `EQUIP_NAME_EN / ITEM_NAME_EN / ACTION_EN / STAFF_SEED` 与 `apply_bilingual()`：只写语言列，**一个基准数值都不碰**；`seed()` 末尾自动调用，新装库直接带双语。英文名逐条用 Thomas 原始需求里的官方叫法（Air Compressor / Air Dryer / Boiler / Cooling Tower / Energy Meter / Solar），22 个检查项按标准工程术语，英文处置文案 ≤120 字符（实测最长 90）。
+
 ## 2026-12-04 09:0x（PUB 收尾：发布目录剔除编译产物 + 截图换公开版）
 - **改了什么**：`scripts/make_public.py` 加排除表（`__pycache__/`、`*.pyc/*.pyo/*.log/*.db*`）并在导出后二次清扫，白名单里若混进这类文件会显式标注"已排除"而不算缺文件；发布截图从 `04/10/11` 换成重拍的公开版 `17/18/19`（另 `docs/publish-manifest.md` §3/§4 同步）。
 

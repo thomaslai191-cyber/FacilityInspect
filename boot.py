@@ -42,7 +42,7 @@ def startup():
         seed.seed(conn)               # 双击 exe 就能有东西看；已有数据一律不动
         seeded = True
     conn.close()
-    for line in paths.startup_lines(db.DATA_DIR, db.DATA_REASON, created, seeded):
+    for line in paths.startup_lines(db.DATA_DIR, db.DATA_REASON, created, seeded, db.DB_PATH):
         safe_print(line)
     if added:
         safe_print("[迁移] 本次补列：" + ", ".join(added))

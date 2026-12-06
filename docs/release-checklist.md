@@ -1,12 +1,12 @@
 # 发布检查单（GitHub 分发）—— 只做准备，**发布动作等 Thomas 点头**
 
-## 0. 现状（12-04 06:56 KL 实测（含端口可配与顺延改造后重打））
+## 0. 现状（12-04 18:3x KL 实测（双语版 v1.1.0 重打））
 | 项 | 值 |
 |---|---|
-| exe | `dist/FacilityInspect.exe` 17,223,896 B（PyInstaller 6.22.3 --onefile，Python 3.14.7 venv） |
-| exe sha256 | `dff7335e72b0c65eb7134dbdf672501595a9e703e28636ee84ffa94ca071238e` |
-| 发布包 | `release/FacilityInspect-win64.zip` 17,001,393 B |
-| 包 sha256 | `e7677d693617a8696762844d6f801ed66596a31ea5a50a1217c42bb6713223d6` |
+| exe | `dist/FacilityInspect.exe` 17,246,894 B（PyInstaller 6.22.3 --onefile，双语版 v1.1.0） |
+| exe sha256 | `c61fec8c021b3838…（完整见 release/SHA256SUMS.txt）` |
+| 发布包 | `release/FacilityInspect-win64.zip` 17,024,196 B |
+| 包 sha256 | `53ec92da12d02709…（完整见 release/SHA256SUMS.txt）` |
 | 包内容 | `FacilityInspect.exe` + `README.txt`(1,382B) + 空 `data/` |
 | 旁证 | `release/SHA256SUMS.txt`（**不入 zip**，否则自我哈希对不上） |
 
@@ -22,7 +22,7 @@
 ## 1. 发布前必须有人定的三件事（我不替 Thomas 决定）
 1. **仓库名**（建议 `facility-inspect`）。
 2. **可见性**：**私有优先**。公开 = 不可逆，且包里没有真登录（只有 `X-Role` 头），公开仓 + 无认证 = 任何人都能拿到可写的内部点检系统。
-3. **版本号**：建议首个 `v1.0.0`；命名规则 `v主.次.修`，exe 内不写版本字符串（PyInstaller 元数据可后补）。
+3. **版本号**：首个已发 `v1.0.0`（GitHub 上 main 已推），双语版建议 `v1.1.0`；命名规则 `v主.次.修`，exe 内不写版本字符串（PyInstaller 元数据可后补）。
 
 ## 2. 建库与传资产（等点头后照做）
 ```bat

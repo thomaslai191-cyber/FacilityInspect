@@ -3,60 +3,69 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>趋势与异常 · 厂务设备</title>
+<title data-i18n="chart.title">趋势与异常</title>
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
 <header>
-  <h1>趋势与异常</h1>
+  <h1 data-i18n="chart.title">趋势与异常</h1>
   <nav>
-    <a href="/entry">录入</a>
-    <a href="/chart" class="on">图表</a>
-    <a href="/dashboard">管理</a>
+    <a href="/entry" data-i18n="nav.entry">录入</a>
+    <a href="/chart" class="on" data-i18n="nav.chart">图表</a>
+    <a href="/dashboard" data-i18n="nav.dashboard">管理</a>
+    <a href="/labels" data-i18n="nav.labels"></a>
   </nav>
 </header>
 <main>
   <div class="card">
     <div class="row">
-      <span class="muted">时间范围</span>
-      <button data-days="7" class="rng on">7 天</button>
-      <button data-days="30" class="rng">30 天</button>
-      <button data-days="90" class="rng">90 天</button>
+      <span class="muted" data-i18n="chart.range">时间范围</span>
+      <button data-days="7" class="rng on" data-i18n="chart.days7">7 天</button>
+      <button data-days="30" class="rng" data-i18n="chart.days30">30 天</button>
+      <button data-days="90" class="rng" data-i18n="chart.days90">90 天</button>
     </div>
     <div class="row" style="margin-top:8px">
-      <label class="muted" for="from">自定义</label>
+      <label class="muted" for="from" data-i18n="chart.custom">自定义</label>
       <input type="date" id="from" style="max-width:160px">
       <input type="date" id="to" style="max-width:160px">
-      <button id="applyCk">应用</button>
+      <button id="applyCk" data-i18n="chart.apply">应用</button>
     </div>
     <div class="row" style="margin-top:10px">
-      <span class="muted">设备</span>
-      <button id="allEq" class="sm on">全部</button>
+      <span class="muted" data-i18n="chart.device">设备</span>
+      <button id="allEq" class="sm on" data-i18n="chart.all">全部</button>
       <span id="eqBtns" class="row"></span>
     </div>
-    <p class="muted" style="margin:8px 0 0">绿带 = 基准 min–max 区间；<span style="color:var(--bad)">红点 = 超范围</span>，点红点看当天备注与填报人。</p>
+    <p class="muted" style="margin:8px 0 0" id="legend"></p>
   </div>
-  <div id="charts"><p class="muted">读取中…</p></div>
+  <div id="charts"><p class="muted">…</p></div>
   <div id="months"></div>
 </main>
 <dialog id="pt">
   <div class="card">
     <div class="row" style="justify-content:space-between">
-      <strong id="ptTitle"></strong><button class="sm" onclick="document.getElementById('pt').close()">关闭</button>
+      <strong id="ptTitle"></strong><button class="sm" id="ptClose" data-i18n="point.close">关闭</button>
     </div>
     <div class="kv" id="ptBody" style="margin-top:8px"></div>
   </div>
 </dialog>
+<script src="/static/i18n.js"></script>
 <script src="/static/vendor/chart.umd.min.js"></script>
 <script>
-/* 绿色基准带实现：上限线 + 下限线（fill:'-1' 向上一条填充），不依赖 annotation 插件。
-   改颜色/带宽样式 → 本文件 BAND / bandDatasets()。 */
+/* 绿色基准带：上限线 + 下限线（fill:'-1' 向上一条填充），不依赖 annotation 插件。
+   配色常量在下面 BAND / GAP；文案全部走 i18n 字典。 */
 const BAND = {line:'#16a34a', fill:'rgba(0,180,0,0.12)', bad:'#dc2626', good:'#1d4ed8'};
-const GAP = '#f59e0b';   // 内部工单：跳天的累计量柱（实际是 N 天总量）
+const GAP = '#f59e0b';
 let days = 7, selEq = null, data = null, charts = [];
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const iso = d => d.toISOString().slice(0,10);
+window.PI_ON_LANG_CHANGE = () => { renderLegend(); load(); };
+
+function renderLegend(){
+  $('#legend').innerHTML = esc(t('chart.legend', {min:'min', max:'max'}))
+    .replace('min', '<b>min</b>').replace('max', '<b>max</b>')
+    .replace(t('chart.redWord'), '<span style="color:var(--bad);font-weight:700">' + esc(t('chart.redWord')) + '</span>');
+}
 
 function range(){
   if ($('#from').value && $('#to').value) return {from:$('#from').value, to:$('#to').value};
@@ -66,9 +75,9 @@ function range(){
 function bandDatasets(labels, it){
   if (it.min_safe == null) return [];
   return [
-    {label:'上限 ' + it.max_safe, data: labels.map(()=>it.max_safe), borderColor:BAND.line,
+    {label: '▲ ' + it.max_safe, data: labels.map(()=>it.max_safe), borderColor:BAND.line,
      borderDash:[6,4], borderWidth:1, pointRadius:0, fill:false, order:3},
-    {label:'下限 ' + it.min_safe, data: labels.map(()=>it.min_safe), borderColor:BAND.line,
+    {label: '▼ ' + it.min_safe, data: labels.map(()=>it.min_safe), borderColor:BAND.line,
      borderDash:[6,4], borderWidth:1, pointRadius:0, fill:'-1', backgroundColor:BAND.fill, order:3},
   ];
 }
@@ -77,7 +86,7 @@ function destroy(){ charts.forEach(c=>c.destroy()); charts = []; }
 function lineChart(canvas, item, pts, eq){
   const labels = pts.map(p=>p.date.slice(5));
   const ds = bandDatasets(labels, item).concat([{
-    label: item.item_name + (item.unit ? ' ('+item.unit+')' : ''),
+    label: item.item_name + (item.unit ? ' (' + item.unit + ')' : ''),
     data: pts.map(p=>p.value_number), borderColor:BAND.good, backgroundColor:BAND.good, tension:.25,
     borderWidth:2, order:1,
     pointRadius: pts.map(p=>p.is_out_of_range?6:3),
@@ -88,7 +97,7 @@ function lineChart(canvas, item, pts, eq){
   const c = new Chart(canvas, {type:'line', data:{labels, datasets:ds},
     options:{responsive:true, maintainAspectRatio:false, animation:false,
       interaction:{mode:'nearest', intersect:true},
-      plugins:{legend:{labels:{filter:i=>!/^上限 |^下限 /.test(i.text), boxWidth:12}},
+      plugins:{legend:{labels:{filter:i=>!/^[▲▼]/.test(i.text), boxWidth:12}},
                tooltip:{callbacks:{label:x=>x.dataset.label+': '+x.parsed.y}}},
       scales:{y:{title:{display:!!item.unit, text:item.unit||''}}},
       onClick:(ev,els)=>{ if(!els.length) return;
@@ -96,27 +105,30 @@ function lineChart(canvas, item, pts, eq){
         openPoint(eq, item, pts[el.index]); }}});
   charts.push(c);
 }
-function barChart(canvas, item, diffs, pts, eq){
+function barChart(canvas, item, diffs, eq){
   const labels = diffs.map(d=>d.date.slice(5));
   const isGap = d => !d.skipped && d.why && d.why.indexOf('gap_') === 0;
   const c = new Chart(canvas, {type:'bar', data:{labels, datasets:[{
-      label: item.item_name + ' 日增量' + (item.unit?' ('+item.unit+')':''),
+      label: item.item_name + t('chart.dailySuffix') + (item.unit?' ('+item.unit+')':''),
       data: diffs.map(d=>d.skipped?null:d.diff),
       backgroundColor: diffs.map(d=>d.skipped?'rgba(148,163,184,.35)':(isGap(d)?GAP:'#1d4ed8'))}]},
     options:{responsive:true, maintainAspectRatio:false, animation:false,
       plugins:{legend:{display:false}, tooltip:{callbacks:{afterLabel:x=>{
         const d = diffs[x.dataIndex];
-        if (d.skipped) return '跳过：' + d.why;
-        if (isGap(d)) return '跨 ' + d.gap_days + ' 天（缺填报）· 日均 ' + d.per_day + (item.unit?' '+item.unit:'');
+        if (d.skipped) return t('chart.skipped', {why: d.why});
+        if (isGap(d)) return t('chart.crossDays', {n: d.gap_days, v: d.per_day});
         return ''; }}}},
       scales:{y:{title:{display:!!item.unit, text:item.unit||''}}}}});
   charts.push(c);
   const sk = diffs.filter(d=>d.skipped && d.why!=='first_reading');
   const gp = diffs.filter(isGap);
-  if (sk.length || gp.length) canvas.parentNode.insertAdjacentHTML('beforeend',
-    '<p class="muted">' + (gp.length ? '<span style="color:#b45309">■ 橙色 ' + gp.length + ' 根 = 跨天柱（缺填报）：' +
-      esc(gp.map(s=>s.date.slice(5)+' 跨'+s.gap_days+'天 日均'+s.per_day).join('、')) + '</span><br>' : '') +
-    (sk.length ? '跳过 ' + sk.length + ' 天（' + esc(sk.map(s=>s.date.slice(5)+' '+s.why).join('、')) + '）' : '') + '</p>');
+  if (sk.length || gp.length){
+    const g = gp.length ? `<span style="color:#b45309">${esc(t('chart.gapN', {n: gp.length,
+        list: gp.map(s=>t('chart.gapItem', {d:s.date.slice(5), g:s.gap_days, v:s.per_day})).join(', ')}))}</span><br>` : '';
+    const s2 = sk.length ? esc(t('chart.skipN', {n: sk.length,
+        list: sk.map(x=>x.date.slice(5)+' '+x.why).join(', ')})) : '';
+    canvas.parentNode.insertAdjacentHTML('beforeend', `<p class="muted">${g}${s2}</p>`);
+  }
 }
 function statusTable(item, pts){
   const rows = pts.slice().reverse().slice(0,14).map(p=>
@@ -124,29 +136,32 @@ function statusTable(item, pts){
      <td class="tick ${p.is_out_of_range?'n':'y'}">${p.is_out_of_range?'✗':'✓'}</td>
      <td>${esc(p.recorded_by)}</td><td class="muted">${esc(p.note||'')}</td></tr>`).join('');
   return `<div class="card"><strong>${esc(item.item_name)}</strong>
-    <span class="muted">· ${esc(item.out_of_range_action||'')}（文本项，不画线）</span>
-    <table style="margin-top:6px"><thead><tr><th>日期</th><th>状态</th><th>判定</th><th>填报人</th><th>备注</th></tr></thead>
-    <tbody>${rows||'<tr><td colspan=5 class="muted">无数据</td></tr>'}</tbody></table></div>`;
+    <span class="muted">${esc(t('chart.statusTable', {action: item.out_of_range_action||''}))}</span>
+    <table style="margin-top:6px"><thead><tr>
+      <th>${esc(t('chart.colDate'))}</th><th>${esc(t('chart.colStatus'))}</th>
+      <th>${esc(t('chart.colJudge'))}</th><th>${esc(t('chart.colWho'))}</th>
+      <th>${esc(t('chart.colNote'))}</th></tr></thead>
+    <tbody>${rows || `<tr><td colspan=5 class="muted">${esc(t('chart.noRecord'))}</td></tr>`}</tbody></table></div>`;
 }
 function openPoint(eq, item, p){
   if (!p) return;
   $('#ptTitle').textContent = eq.name + ' · ' + item.item_name;
   const v = item.input_type === 'select' ? p.value_text : (p.value_number + (item.unit ? ' ' + item.unit : ''));
   $('#ptBody').innerHTML = `
-    <span class="k">日期</span><span>${esc(p.date)} ${esc(p.time||'')}</span>
-    <span class="k">读数</span><span>${esc(v)}</span>
-    <span class="k">基准</span><span>${esc(item.min_safe)} – ${esc(item.max_safe)} ${esc(item.unit||'')}</span>
-    <span class="k">判定</span><span class="tick ${p.is_out_of_range?'n':'y'}">${p.is_out_of_range?'超范围 ✗':'正常 ✓'}</span>
-    <span class="k">填报人</span><span>${esc(p.recorded_by||'—')}</span>
-    <span class="k">备注</span><span>${esc(p.note||'（无）')}</span>
-    ${p.is_out_of_range ? `<span class="k">处置</span><span style="color:#991b1b">${esc(item.out_of_range_action||'')}</span>` : ''}
-    <span class="k">改于</span><span>${esc(p.updated_at||'未修改')}</span>`;
+    <span class="k">${esc(t('point.date'))}</span><span>${esc(p.date)} ${esc(p.time||'')}</span>
+    <span class="k">${esc(t('point.reading'))}</span><span>${esc(v)}</span>
+    <span class="k">${esc(t('point.baseline'))}</span><span>${esc(item.min_safe)} – ${esc(item.max_safe)} ${esc(item.unit||'')}</span>
+    <span class="k">${esc(t('point.judge'))}</span><span class="tick ${p.is_out_of_range?'n':'y'}">${esc(p.is_out_of_range?t('point.bad'):t('point.ok'))}</span>
+    <span class="k">${esc(t('point.who'))}</span><span>${esc(p.recorded_by||'—')}</span>
+    <span class="k">${esc(t('point.note'))}</span><span>${esc(p.note||t('point.noNote'))}</span>
+    ${p.is_out_of_range ? `<span class="k">${esc(t('point.action'))}</span><span style="color:#991b1b">${esc(item.out_of_range_action||'')}</span>` : ''}
+    <span class="k">${esc(t('point.editedAt'))}</span><span>${esc(p.updated_at||t('point.notEdited'))}</span>`;
   $('#pt').showModal();
 }
 async function load(){
   destroy();
   const r = range();
-  const q = new URLSearchParams({from:r.from, to:r.to});
+  const q = new URLSearchParams({from:r.from, to:r.to, lang:PI_LANG});
   if (selEq) q.set('equipment_id', selEq);
   data = await (await fetch('/api/readings?' + q)).json();
   $('#charts').innerHTML = '';
@@ -154,52 +169,56 @@ async function load(){
     eq.items.forEach(it => {
       const pts = it.points;
       if (it.input_type === 'select'){ $('#charts').insertAdjacentHTML('beforeend', statusTable(it, pts)); return; }
-      if (!pts.length){ return; }
+      if (!pts.length) return;
       const head = `<div class="card" data-box="${eq.equipment_id}-${it.check_item_id}">
         <div class="row" style="justify-content:space-between">
           <strong>${esc(eq.name)} <small class="muted">${esc(eq.code)}</small> · ${esc(it.item_name)}${it.unit?' ('+esc(it.unit)+')':''}</strong>
-          <span class="muted">${it.out_of_range ? '<span style="color:var(--bad)">'+it.out_of_range+' 点超范围</span>' : '全部在范围内'}</span>
+          <span class="muted">${it.out_of_range ? '<span style="color:var(--bad)">'+esc(t('chart.outN',{n:it.out_of_range}))+'</span>' : esc(t('chart.allIn'))}</span>
         </div>
         <div class="chartbox"><canvas></canvas></div></div>`;
       $('#charts').insertAdjacentHTML('beforeend', head);
       const box = document.querySelector(`[data-box="${eq.equipment_id}-${it.check_item_id}"] .chartbox`);
-      if (it.is_cumulative) barChart(box.querySelector('canvas'), it, it.daily_diffs||[], pts, eq);
+      if (it.is_cumulative) barChart(box.querySelector('canvas'), it, it.daily_diffs||[], eq);
       else lineChart(box.querySelector('canvas'), it, pts, eq);
     });
   });
-  if (!$('#charts').innerHTML.trim()) $('#charts').innerHTML = '<p class="muted">此区间无数据（先跑 python seed.py 或扩大时间范围）</p>';
-  await months();
+  if (!$('#charts').innerHTML.trim()) $('#charts').innerHTML = `<p class="muted">${esc(t('chart.noData'))}</p>`;
+  months();
 }
 async function months(){
-  const r = await (await fetch('/api/summary/month' + (selEq ? '?equipment_id='+selEq : ''))).json();
+  const q = new URLSearchParams({lang:PI_LANG});
+  if (selEq) q.set('equipment_id', selEq);
+  const r = await (await fetch('/api/summary/month?' + q)).json();
   $('#months').innerHTML = r.items.map(i => `<div class="card"><strong>${esc(i.equipment)} ${esc(i.code)} · ${esc(i.item_name)}</strong>
-    <span class="muted">（累计量 · ${esc(i.period_label)}）</span>
+    <span class="muted">${esc(t('chart.monthCum',{period:i.period_label}))}</span>
     <div class="kv" style="margin-top:6px">
-      <span class="k">当月至今</span><span class="num">${i.this_month} ${esc(i.unit||'')}</span>
-      <span class="k">上月同期</span><span class="num">${i.last_month_same_period} ${esc(i.unit||'')}</span>
-      <span class="k">变化</span><span class="num pct ${i.pct_vs_same_period>0?'up':'down'}">${i.pct_vs_same_period==null?'—':i.pct_vs_same_period+'%'}</span>
-      <span class="k">计入天数</span><span class="num">本 ${i.days_this} / 上 ${i.days_last}</span>
-      ${i.note?`<span class="k muted">说明</span><span class="muted">${esc(i.note)}</span>`:''}
-    </div></div>`).join('') || '<p class="muted">无累计型检查项</p>';
+      <span class="k">${esc(t('chart.thisMonth'))}</span><span class="num">${i.this_month} ${esc(i.unit||'')}</span>
+      <span class="k">${esc(t('chart.lastMonth'))}</span><span class="num">${i.last_month_same_period} ${esc(i.unit||'')}</span>
+      <span class="k">${esc(t('chart.change'))}</span><span class="num pct ${i.pct_vs_same_period>0?'up':'down'}">${i.pct_vs_same_period==null?'—':i.pct_vs_same_period+'%'}</span>
+      <span class="k">${esc(t('chart.daysCount'))}</span><span class="num">${esc(t('chart.daysCountV',{a:i.days_this,b:i.days_last}))}</span>
+      ${i.note?`<span class="k muted">${esc(t('point.note'))}</span><span class="muted">${esc(i.note)}</span>`:''}
+    </div></div>`).join('') || `<p class="muted">${esc(t('chart.noCum'))}</p>`;
 }
 function bootBtns(eq){
   $('#eqBtns').innerHTML = eq.map(e=>`<button class="sm" data-eq="${e.id}">${esc(e.name)}</button>`).join('');
-  document.querySelectorAll('[data-eq]').forEach(b=>b.onclick=()=>{ selEq=+b.dataset.eq; mark(); load(); });
-  $('#allEq').onclick = ()=>{ selEq=null; mark(); load(); };
   function mark(){
     $('#allEq').classList.toggle('on', !selEq);
     document.querySelectorAll('[data-eq]').forEach(b=>b.classList.toggle('on', +b.dataset.eq===selEq));
   }
+  $('#allEq').onclick = ()=>{ selEq=null; mark(); load(); };
+  document.querySelectorAll('[data-eq]').forEach(b=>b.onclick=()=>{ selEq=+b.dataset.eq; mark(); load(); });
   document.querySelectorAll('.rng').forEach(b=>b.onclick=()=>{
     days=+b.dataset.days; $('#from').value=''; $('#to').value='';
     document.querySelectorAll('.rng').forEach(x=>x.classList.toggle('on', x===b)); load(); });
   $('#applyCk').onclick = ()=>{ if($('#from').value&&$('#to').value){ document.querySelectorAll('.rng').forEach(x=>x.classList.remove('on')); load(); } };
+  $('#ptClose').onclick = ()=> $('#pt').close();
   if (selEq) mark();
 }
 (async ()=>{
   const u = new URLSearchParams(location.search);
   if (u.get('equipment_id')) selEq = +u.get('equipment_id');
-  const eq = (await (await fetch('/api/equipment')).json()).equipment;
+  renderLegend();
+  const eq = (await (await fetch('/api/equipment?lang=' + PI_LANG)).json()).equipment;
   bootBtns(eq); await load();
 })();
 </script>

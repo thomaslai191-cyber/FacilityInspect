@@ -103,6 +103,90 @@ def _normal_value(rnd, lo, hi):
     return round(v, 2) if hi <= 100 else round(v, 1)
 
 
+
+# ── 内部工单：双语字段 ────────────────────────────────────────────
+# 英文名不是自创：设备英文名逐条来自 Thomas 原始需求；检查项英文名按标准工程术语。
+# 英文处置文案由本工具翻译（祈使句、≤120 字符），术语与列名对齐。
+EQUIP_NAME_EN = {"AC-01": "Air Compressor", "AD-01": "Air Dryer", "BL-01": "Boiler",
+                 "CT-01": "Cooling Tower", "EM-01": "Energy Meter", "PV-01": "Solar"}
+
+ITEM_NAME_EN = {
+    "出口压力": "Discharge Pressure", "排气温度": "Discharge Temperature", "油压": "Oil Pressure",
+    "运行小时数": "Running Hours", "露点": "Dew Point", "进出口压差": "Differential Pressure",
+    "蒸汽压力": "Steam Pressure", "给水温度": "Feed Water Temperature", "排烟温度": "Flue Gas Temperature",
+    "循环水温度": "Recirculating Water Temperature", "补水温度": "Make-up Water Temperature",
+    "pH": "pH", "电导率": "Conductivity", "风机运行状态": "Fan Status",
+    "有功电量": "Active Energy (kWh)", "电压": "Voltage", "电流": "Current",
+    "功率因数": "Power Factor", "发电量": "Generation", "直流电压": "DC Voltage", "直流电流": "DC Current",
+}
+
+ACTION_EN = {
+    "通知值班；先查车间用气量与是否漏气，再确认加载阀":
+        "Notify duty engineer; check air demand and leaks, then inspect the load valve.",
+    "检查冷却油位、油滤是否堵塞、机房通风":
+        "Check cooling oil level, oil filter blockage and machine-room ventilation.",
+    "停机检查油路，禁止带压运行":
+        "Stop the machine and inspect the oil circuit. Do not run under pressure.",
+    "数据异常，核对表计读数": "Reading invalid. Verify the meter value.",
+    "核对表计读数": "Verify the meter value.",
+    "检查再生是否失效、滤芯是否积水": "Check regeneration failure and water in the filter element.",
+    "压差偏大→安排更换滤芯": "High differential pressure. Arrange filter element replacement.",
+    "通知值班，检查燃烧器与给水联动，禁止超压运行":
+        "Notify duty engineer; check burner and feed-water interlock. Do not exceed pressure limit.",
+    "检查给水阀与省煤器": "Check feed-water valve and economizer.",
+    "偏高→安排清灰、检查受热面": "High value. Arrange soot cleaning and inspect heating surfaces.",
+    "检查风机、布水器、填料是否结垢": "Check fan, water distributor and packing fouling.",
+    "核对补水阀是否内漏": "Check make-up water valve for internal leakage.",
+    "联系水处理加药，4 小时内复测": "Contact water treatment to dose chemicals. Re-test within 4 hours.",
+    "偏高→加大排污": "High value. Increase blowdown.",
+    '非"运行"→立即到现场确认': 'If not "Running", go to site and confirm immediately.',
+    "读数倒退→核对是否换表或抄错": "Reading went backwards. Check meter replacement or misreading.",
+    "通知值班，检查进线与变压器分接": "Notify duty engineer; check incoming line and transformer tap.",
+    "超限→核查是否新增大功率负载": "Over limit. Check for newly added high-power loads.",
+    "偏低→投切电容补偿柜": "Low value. Switch in the capacitor compensation panel.",
+    "数据异常→核对逆变器通信": "Reading invalid. Check inverter communication.",
+    "检查组串是否遮挡/熔断": "Check string for shading or blown fuses.",
+    "检查组串电流不平衡": "Check string current imbalance.",
+}
+
+# 填报人清单占位（Thomas 12-04 要求"免手输姓名"）：真实名单待他给，先放两个可用示例
+STAFF_SEED = [(1, "Wai Ling", "Wai Ling"), (2, "Ahmad", "Ahmad")]
+
+
+def apply_bilingual(conn):
+    """只写双语列与 staff 表，**一个基准数值都不碰**（幂等，可重复跑）。
+
+    返回值是 UPDATE **触及**的行数，不是"变化行数"：第二次跑仍返回同样的数，
+    但 readings 表一条都没动（校验和 `49f57d44dd0e54d6 / 258` 实测不变）。
+
+    为什么单独成函数：演示库 `data/plant.db` 的 readings 校验和是验收基线，
+    跑 `--reset` 会把示例读数重排成另一组数（12-04 实测过），所以补语言只能走这条不改读数的路。
+    """
+    changed = 0
+    with conn:
+        code_of = {r["id"]: r["code"] for r in conn.execute("SELECT id, code FROM equipment")}
+        for eid, code in code_of.items():
+            if code in EQUIP_NAME_EN:
+                changed += conn.execute("UPDATE equipment SET name_en=? WHERE id=?",
+                                        (EQUIP_NAME_EN[code], eid)).rowcount
+        for code, iname, unit, lo, hi, itype, opts, action, cum in ITEMS:
+            en = ITEM_NAME_EN.get(iname)
+            act_en = ACTION_EN.get(action)
+            if en is None or act_en is None:
+                raise ValueError(f"双语字典缺项：{iname} / {action}")
+            if len(act_en) > 120:
+                raise ValueError(f"英文处置文案超 120 字符：{act_en}")
+            changed += conn.execute(
+                "UPDATE check_items SET item_name_en=?, out_of_range_action_en=? "
+                "WHERE equipment_id=(SELECT id FROM equipment WHERE code=?) AND item_name=?",
+                (en, act_en, code, iname)).rowcount
+        for sid, name, name_en in STAFF_SEED:
+            conn.execute("INSERT INTO staff (id, name, name_en, is_active, sort_order) VALUES (?,?,?,1,?) "
+                         "ON CONFLICT(name) DO UPDATE SET name_en=excluded.name_en",
+                         (sid, name, name_en, sid))
+    return changed
+
+
 def _hist_start(today):
     """上月 1 号：累计量需要上月同期数据，否则 §4 的「当月 vs 上月」面板永远是 —。"""
     first_this = dt.date(today.year, today.month, 1)
@@ -209,7 +293,8 @@ def seed(conn, reset=False, today=None):
                          None, "运行", "tech_a" if i % 2 == 0 else "tech_b", "", 0,
                          f"{d.isoformat()}T09:00:00Z"))
                     made += 1
-    return made, skipped, main_start.isoformat(), hist_start.isoformat()
+    bilingual = apply_bilingual(conn)
+    return made, skipped, main_start.isoformat(), hist_start.isoformat(), bilingual
 
 
 def main():
@@ -217,7 +302,7 @@ def main():
     ap.add_argument("--reset", action="store_true", help="重建示例读数（清空 readings）")
     a = ap.parse_args()
     conn = db.connect()
-    made, skipped, main_start, hist_start = seed(conn, reset=a.reset)
+    made, skipped, main_start, hist_start, bilingual = seed(conn, reset=a.reset)
     eq = conn.execute("SELECT COUNT(*) FROM equipment").fetchone()[0]
     ci = conn.execute("SELECT COUNT(*) FROM check_items").fetchone()[0]
     rd = conn.execute("SELECT COUNT(*) FROM readings").fetchone()[0]

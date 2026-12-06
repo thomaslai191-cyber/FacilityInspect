@@ -16,9 +16,11 @@ from pydantic import BaseModel
 
 import boot as _boot
 import db
+import i18n_data as I
 import logic
 from api_alerts import router as alerts_router
 from api_master import router as master_router
+from api_views import router as views_router
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(BASE_DIR, "static")
@@ -26,6 +28,7 @@ STATIC = os.path.join(BASE_DIR, "static")
 app = FastAPI(title="厂务设备日常点检", version="1.0.0")
 app.include_router(alerts_router)   # F3 越界告警只读接口在 api_alerts.py
 app.include_router(master_router)   # 需求 C 主数据自编辑在 api_master.py
+app.include_router(views_router)    # 看板/月度/填报人在 api_views.py（双语字段）
 
 _boot.startup()          # 建表 / 幂等迁移 / 建目录 / 首启灌示例 / 打印数据落位（见 boot.py）
 
@@ -107,8 +110,9 @@ class ItemPatch(BaseModel):
 
 
 @app.get("/api/equipment")
-def api_equipment(all: int = 0):
+def api_equipment(request: Request, all: int = 0, lang: str | None = Query(None)):
     """设备清单。all=1 时把软停用的也带出来（/dashboard 机器资料表要用）。"""
+    L = I.lang_of(request, lang)
     c = conn_of()
     t = _today()
     out = []
@@ -119,21 +123,27 @@ def api_equipment(all: int = 0):
                           (e["id"],)).fetchone()[0]
         filled = c.execute("SELECT COUNT(*) FROM readings WHERE equipment_id=? AND reading_date=?",
                            (e["id"], t)).fetchone()[0]
-        out.append({"id": e["id"], "name": e["name"], "code": e["code"], "category": e["category"],
+        out.append({"id": e["id"], "name_zh": e["name"], "name_en": e["name_en"],
+                    "name": I.pick(L, e["name"], e["name_en"]),
+                    "code": e["code"], "category": e["category"],
                     "location": e["location"], "is_active": int(e["is_active"] or 0),
                     "items_total": total, "items_today": filled,
                     "items_missing": max(total - filled, 0), "done_today": filled >= total and total > 0})
     c.close()
-    return {"date": t, "equipment": out}
+    return {"date": t, "lang": L, "equipment": out}
 
 
 @app.get("/api/equipment/{eq_id}/items")
-def api_items(eq_id: int):
+def api_items(eq_id: int, request: Request, lang: str | None = Query(None)):
+    L = I.lang_of(request, lang)
     c = conn_of()
     if not c.execute("SELECT 1 FROM equipment WHERE id=?", (eq_id,)).fetchone():
         c.close()
         raise HTTPException(404, "设备不存在")
     items = db.items_with_baseline(c, eq_id)
+    for it in items:                       # 名称与处置文案都双语；主字段按当前语言
+        I.dual(it, "item_name", "item_name_en", L)
+        I.dual(it, "out_of_range_action", "out_of_range_action_en", L)
     t = _today()
     today_rows = {r["check_item_id"]: dict(r) for r in c.execute(
         "SELECT * FROM readings WHERE equipment_id=? AND reading_date=?", (eq_id, t)).fetchall()}
@@ -145,12 +155,14 @@ def api_items(eq_id: int):
             "is_out_of_range": r["is_out_of_range"], "recorded_by": r["recorded_by"],
             "reading_time": r["reading_time"], "updated_at": r["updated_at"]}
     c.close()
-    return {"equipment_id": eq_id, "date": t, "items": items}
+    return {"equipment_id": eq_id, "date": t, "lang": L, "items": items}
 
 
 @app.api_route("/api/readings", methods=["GET", "HEAD"])   # HEAD 给离线探测用（F2），响应体不返回
-def api_readings(equipment_id: int | None = Query(None), date_from: str | None = Query(None, alias="from"),
-                 date_to: str | None = Query(None, alias="to")):
+def api_readings(request: Request, equipment_id: int | None = Query(None),
+                 date_from: str | None = Query(None, alias="from"),
+                 date_to: str | None = Query(None, alias="to"), lang: str | None = Query(None)):
+    L = I.lang_of(request, lang)
     """趋势数据：按检查项分组的点数组，点里带 is_out_of_range/note/recorded_by（规格 §3）。"""
     c = conn_of()
     if equipment_id is None:
@@ -173,17 +185,26 @@ def api_readings(equipment_id: int | None = Query(None), date_from: str | None =
                     "value_number": r["value_number"], "value_text": r["value_text"],
                     "is_out_of_range": int(r["is_out_of_range"]), "note": r["note"],
                     "recorded_by": r["recorded_by"], "updated_at": r["updated_at"]} for r in rows]
-            groups.append({"check_item_id": it["id"], "item_name": it["item_name"], "unit": it["unit"],
+            groups.append({"check_item_id": it["id"],
+                           "item_name_zh": it["item_name"], "item_name_en": it.get("item_name_en"),
+                           "item_name": I.pick(L, it["item_name"], it.get("item_name_en")),
+                           "out_of_range_action_zh": it.get("out_of_range_action"),
+                           "out_of_range_action_en": it.get("out_of_range_action_en"),
+                           "out_of_range_action": I.pick(L, it.get("out_of_range_action"),
+                                                         it.get("out_of_range_action_en")),
+                           "unit": it["unit"],
                            "min_safe": it["min_safe"], "max_safe": it["max_safe"],
                            "input_type": it["input_type"], "is_cumulative": it["is_cumulative"],
-                           "out_of_range_action": it["out_of_range_action"], "points": pts,
+                           "points": pts,
                            "out_of_range": sum(1 for p in pts if p["is_out_of_range"]),
                            "daily_diffs": logic.daily_diffs(
                                [{"date": p["date"], "value_number": p["value_number"]} for p in pts])
                            if it["is_cumulative"] else None})
-        payload.append({"equipment_id": eid, "name": eq["name"], "code": eq["code"], "items": groups})
+        payload.append({"equipment_id": eid, "code": eq["code"],
+                        "name_zh": eq["name"], "name_en": eq["name_en"],
+                        "name": I.pick(L, eq["name"], eq["name_en"]), "items": groups})
     c.close()
-    return {"from": lo, "to": hi, "equipment": payload}
+    return {"from": lo, "to": hi, "lang": L, "equipment": payload}
 
 
 def _dt_days(delta):
@@ -230,67 +251,6 @@ def api_patch_item(item_id: int, body: ItemPatch, x_role: str | None = Header(No
     new = dict(c.execute("SELECT * FROM check_items WHERE id=?", (item_id,)).fetchone())
     c.close()
     return {"updated": new, "readings_recalculated": changed}
-
-
-@app.get("/api/dashboard")
-def api_dashboard():
-    c = conn_of()
-    t = _today()
-    lo = _dt_days(-6)
-    unfilled, filled, over7, snapshots = [], [], [], []
-    for e in c.execute("SELECT * FROM equipment WHERE is_active=1 ORDER BY id"):
-        total = c.execute("SELECT COUNT(*) FROM check_items WHERE equipment_id=? AND is_active=1",
-                          (e["id"],)).fetchone()[0]
-        got = c.execute("SELECT COUNT(*) FROM readings WHERE equipment_id=? AND reading_date=?",
-                        (e["id"], t)).fetchone()[0]
-        # F2 附带：这台机最后一次提交时间（取 created_at/updated_at 里较晚的那个，UTC）
-        last = c.execute("SELECT MAX(COALESCE(updated_at, created_at)) FROM readings WHERE equipment_id=?",
-                         (e["id"],)).fetchone()[0]
-        last_day = c.execute("SELECT MAX(reading_date) FROM readings WHERE equipment_id=?",
-                             (e["id"],)).fetchone()[0]
-        (filled if got >= total else unfilled).append(
-            {"id": e["id"], "name": e["name"], "code": e["code"],
-             "items_total": total, "items_today": got, "items_missing": max(total - got, 0),
-             "last_reading_at": last, "last_reading_date": last_day})
-        ov = c.execute("SELECT COUNT(*) FROM readings WHERE equipment_id=? AND is_out_of_range=1 "
-                       "AND reading_date BETWEEN ? AND ?", (e["id"], lo, t)).fetchone()[0]
-        over7.append({"id": e["id"], "name": e["name"], "code": e["code"], "out_of_range_7d": ov})
-        key = c.execute("SELECT * FROM check_items WHERE equipment_id=? ORDER BY sort_order LIMIT 1",
-                        (e["id"],)).fetchone()
-        if key:
-            r = c.execute("SELECT * FROM readings WHERE check_item_id=? ORDER BY reading_date DESC LIMIT 1",
-                          (key["id"],)).fetchone()
-            snapshots.append({"equipment_id": e["id"], "equipment": e["name"], "code": e["code"],
-                             "check_item_id": key["id"],
-                             "item_name": key["item_name"], "unit": key["unit"],
-                             "min_safe": key["min_safe"], "max_safe": key["max_safe"],
-                             "reading_date": r["reading_date"] if r else None,
-                             "value_number": r["value_number"] if r else None,
-                             "value_text": r["value_text"] if r else None,
-                             "ok": (int(r["is_out_of_range"]) == 0) if r else None,
-                             "is_out_of_range": int(r["is_out_of_range"]) if r else None})
-    over7.sort(key=lambda x: -x["out_of_range_7d"])
-    c.close()
-    return {"date": t, "unfilled_today": unfilled, "filled_today": filled,
-            "out_of_range_by_equipment_7d": over7, "latest_snapshot": snapshots}
-
-
-@app.get("/api/summary/month")
-def api_summary_month(equipment_id: int | None = Query(None)):
-    c = conn_of()
-    out = []
-    for it in db.items_with_baseline(c, equipment_id):
-        if not it["is_cumulative"]:
-            continue
-        rows = c.execute("SELECT reading_date, value_number FROM readings WHERE check_item_id=? "
-                         "ORDER BY reading_date", (it["id"],)).fetchall()
-        pts = [{"date": r["reading_date"], "value_number": r["value_number"]} for r in rows]
-        cmp_ = logic.month_vs_last_month(pts)
-        eq = c.execute("SELECT name, code FROM equipment WHERE id=?", (it["equipment_id"],)).fetchone()
-        out.append({"equipment_id": it["equipment_id"], "equipment": eq["name"], "code": eq["code"],
-                    "check_item_id": it["id"], "item_name": it["item_name"], "unit": it["unit"], **cmp_})
-    c.close()
-    return {"today": _today(), "items": out}
 
 
 @app.exception_handler(Exception)

@@ -31,7 +31,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS equipment (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL,
   code TEXT UNIQUE NOT NULL, category TEXT, location TEXT,
-  is_active INTEGER NOT NULL DEFAULT 1
+  is_active INTEGER NOT NULL DEFAULT 1,
+  name_en TEXT                      -- 内部工单：英文名（Thomas 原始需求里的官方叫法）
 );
 CREATE TABLE IF NOT EXISTS check_items (
   id INTEGER PRIMARY KEY, equipment_id INTEGER NOT NULL REFERENCES equipment(id),
@@ -42,7 +43,14 @@ CREATE TABLE IF NOT EXISTS check_items (
   out_of_range_action TEXT,
   is_cumulative INTEGER NOT NULL DEFAULT 0,
   sort_order INTEGER NOT NULL DEFAULT 0,
-  is_active INTEGER NOT NULL DEFAULT 1
+  is_active INTEGER NOT NULL DEFAULT 1,
+  item_name_en TEXT,                -- 内部工单
+  out_of_range_action_en TEXT       -- 内部工单（英文处置文案，祈使句 ≤120 字符）
+);
+CREATE TABLE IF NOT EXISTS staff (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, name_en TEXT,
+  pin TEXT,                         -- 预留：将来可选 PIN 代替手输姓名（本版不用）
+  is_active INTEGER NOT NULL DEFAULT 1, sort_order INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS readings (
   id INTEGER PRIMARY KEY,
@@ -102,8 +110,15 @@ def has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
     return any(r["name"] == column for r in conn.execute("PRAGMA table_info(" + table + ")"))
 
 
+NEW_COLUMNS = [
+    ("equipment", "name_en", "TEXT"),
+    ("check_items", "item_name_en", "TEXT"),
+    ("check_items", "out_of_range_action_en", "TEXT"),
+]
+
+
 def migrate(conn: sqlite3.Connection) -> list:
-    """幂等迁移：给 check_items 补 is_active。
+    """幂等迁移：补 is_active（软停用）与双语列。
 
     为什么用 is_active 而不是 DELETE：读数表按 check_item_id 外键引用主数据，
     真删会让历史读数断链（Thomas 明确"历史不能断"）。
@@ -115,5 +130,25 @@ def migrate(conn: sqlite3.Connection) -> list:
             # ALTER TABLE 的表名同样不能参数绑定；table 只可能是上面元组里的两个字面量
             conn.execute("ALTER TABLE " + table + " ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1")
             added.append(table + ".is_active")
+    for table, col, typ in NEW_COLUMNS:
+        if not has_column(conn, table, col):
+            conn.execute("ALTER TABLE " + table + " ADD COLUMN " + col + " " + typ)
+            added.append(table + "." + col)
+    conn.executescript(SCHEMA)      # staff 表靠 CREATE TABLE IF NOT EXISTS 兜住
     conn.commit()
     return added
+
+
+def readings_checksum(conn: sqlite3.Connection) -> tuple:
+    """演示库基线校验和（配方固定：这几列、这个排序、**普通元组**）。
+
+    踩过的坑：`conn.row_factory = sqlite3.Row` 时 `repr(r)` 打的是对象内存地址，
+    同一份数据每次算出不同哈希，会让人误判"数据被改了"。所以这里显式转 tuple。
+    """
+    import hashlib
+    sql = ("SELECT equipment_id, check_item_id, reading_date, value_number, value_text, "
+           "is_out_of_range FROM readings ORDER BY equipment_id, check_item_id, reading_date")
+    h = hashlib.sha256()
+    for r in conn.execute(sql):
+        h.update(repr(tuple(r)).encode())
+    return h.hexdigest()[:16], conn.execute("SELECT COUNT(*) FROM readings").fetchone()[0]

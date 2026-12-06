@@ -34,6 +34,17 @@ QR 内容固定为 `<base>/entry?eq=<设备编号>&date=today`，扫码即落到
 
 **打成 exe 给别人用**：`bash -c ".venv-build/Scripts/python.exe -m PyInstaller --noconfirm --onefile --name FacilityInspect --add-data <绝对路径>/static;static --distpath dist --workpath build --specpath build run_exe.py"`，产物 `dist/FacilityInspect.exe`（17.2MB）。数据目录解析顺序与兜底见 `paths.py`；发布动作与待办见 `docs/release-checklist.md`（**未发布**）。
 
+## 1.5 中英双语
+
+- 右上角 `中 / EN` 开关即时切换并记忆；优先级：**URL `?lang=` > `localStorage.pi_lang` > 浏览器语言
+  （`navigator.language`，zh 开头→中，否则 EN）> 中文**。
+- **界面语言决定接口语言**：前端每个取数请求都显式带 `lang=`，所以中文界面不会出现英文名字。
+- 数据层自带双语列：`equipment.name_en`、`check_items.item_name_en`、`check_items.out_of_range_action_en`；
+  `/api/alerts` 每条告警**同时给中、英、当前语言三个字段**，外部推送双语告警不需要二次翻译。
+- 覆盖率由 `python scripts/i18n_check.py` 把门（zh/en 键集合必须一致、页面不许残留硬编中文、
+  字典里不许出现内部路径/内网地址/站点名）。当前：**覆盖率 100% (186 键)**。
+- 填报人来自 `staff` 表下拉（免手输）。**名单是占位示例**（Wai Ling / Ahmad），`pin` 字段本版未启用，等厂务给真人名单。
+
 自检：
 ```bat
 python -c "import logic; logic._selftest()"      :: 期望输出 OK 6/6

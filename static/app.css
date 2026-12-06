@@ -70,3 +70,13 @@ dialog{border:none;border-radius:14px;padding:0;max-width:92vw;width:420px;box-s
 dialog .card{border:none;margin:0;border-radius:14px}
 .pct.up{color:var(--bad)} .pct.down{color:var(--ok)}
 @media(min-width:900px){.cols{display:grid;grid-template-columns:1fr 1fr;gap:12px}}
+/* 内部工单：语言开关、复制异常、色盲友好的 ⚠ 标记 */
+#langSwitch{display:inline-flex;align-items:center;gap:6px;margin-left:8px}
+#langSwitch .muted{color:#94a3b8;font-size:12px}
+button.lang{min-width:44px;min-height:44px;border-radius:10px;border:1px solid #334155;
+  background:#0f172a;color:#cbd5e1;font-size:14px;padding:0 10px}
+button.lang.on{background:#1d4ed8;border-color:#1d4ed8;color:#fff;font-weight:700}
+.warnmark{color:#b91c1c;font-weight:700;margin-left:6px}
+.copybtn{margin-left:8px;border-color:#b91c1c;color:#b91c1c;background:#fff}
+.item.out .name{font-weight:700}
+@media (max-width:420px){ #langSwitch{margin-left:0;width:100%;justify-content:flex-end} }

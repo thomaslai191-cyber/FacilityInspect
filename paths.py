@@ -71,11 +71,11 @@ def db_path(root: str) -> str:
     return os.path.join(root, "plant.db")
 
 
-def startup_lines(root: str, reason: str, created: dict, seeded: bool) -> list:
+def startup_lines(root: str, reason: str, created: dict, seeded: bool, db_file: str | None = None) -> list:
     lines = [
         f"[数据目录] {root}   （依据：{reason}）",
         f"[子目录] data={created['data']} | backups={created['backups']} | logs={created['logs']}",
-        f"[数据库] {db_path(root)}" + ("   ← 首次启动，已自动灌入示例数据" if seeded else "   （已存在，未改动）"),
+        f"[数据库] {db_file or db_path(root)}" + ("   ← 首次启动，已自动灌入示例数据" if seeded else "   （已存在，未改动）"),
         "[搬家] 停服务后把上面这个数据目录整个拷走即可；换机器放同样位置就能接着用",
     ]
     return lines

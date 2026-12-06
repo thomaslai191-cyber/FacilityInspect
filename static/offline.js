@@ -102,7 +102,8 @@ let replaying = false;
 
 async function probeOnline() {
   try {
-    const r = await fetch('/api/readings?equipment_id=1', { method: 'HEAD', cache: 'no-store' });
+    const r = await fetch('/api/readings?equipment_id=1&lang=' + (typeof PI_LANG !== 'undefined' ? PI_LANG : 'zh'),
+                          { method: 'HEAD', cache: 'no-store' });
     return r.ok || r.status < 500;
   } catch (e) {
     return false;
@@ -153,18 +154,19 @@ async function renderOfflineBadge(elId) {
   if (!el) return 0;
   let n = 0;
   try { n = await offlineCount(); } catch (e) { n = 0; }
-  el.textContent = '待补交 ' + n + ' 条';
+  el.textContent = t('offline.badge', {n: n});
   el.style.display = n ? 'inline-flex' : 'none';
-  el.title = n ? '这些读数存在本机浏览器里，联网后 60 秒内自动补交；点一下立刻试一次' : '';
+  el.title = n ? t('offline.title') : '';
   return n;
 }
 
-function startOfflineAutoloop(elId, onRefresh) {
-  window.addEventListener('online', () => replayOffline((left) => { renderOfflineBadge(elId); if (onRefresh) onRefresh(); }));
+function startOfflineAutoloop(elId, onRefresh, onReplayed) {
+  const after = (left, sent, failed) => { renderOfflineBadge(elId); if (sent && onReplayed) onReplayed(sent); if (onRefresh) onRefresh(); };
+  window.addEventListener('online', () => replayOffline(after));
   window.addEventListener('offline', () => renderOfflineBadge(elId));
-  setInterval(() => replayOffline(() => renderOfflineBadge(elId)), 60000);
+  setInterval(() => replayOffline(after), 60000);
   const el = document.getElementById(elId);
-  if (el) el.onclick = () => replayOffline(() => renderOfflineBadge(elId));
+  if (el) el.onclick = () => replayOffline(after);
   renderOfflineBadge(elId);
   replayOffline(() => renderOfflineBadge(elId));
 }

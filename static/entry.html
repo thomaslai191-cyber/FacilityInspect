@@ -3,76 +3,80 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>点检录入 · 厂务设备</title>
+<title data-i18n="app.title">厂务日常点检</title>
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
 <header>
-  <h1>厂务日常点检</h1>
+  <h1 data-i18n="app.title">厂务日常点检</h1>
   <span class="muted" id="today"></span>
   <span class="badge no" id="offlineBadge" style="display:none;min-height:32px;align-items:center"></span>
   <nav>
-    <a href="/entry" class="on">录入</a>
-    <a href="/chart">图表</a>
-    <a href="/dashboard">管理</a>
+    <a href="/entry" class="on" data-i18n="nav.entry">录入</a>
+    <a href="/chart" data-i18n="nav.chart">图表</a>
+    <a href="/dashboard" data-i18n="nav.dashboard">管理</a>
+    <a href="/labels" data-i18n="nav.labels"></a>
   </nav>
 </header>
 <main>
   <div class="card">
     <div class="row" style="justify-content:space-between">
-      <strong>1. 选设备</strong><span class="muted" id="who"></span>
+      <strong data-i18n="entry.pickDevice">1. 选设备</strong><span class="muted" id="who"></span>
     </div>
     <div class="grid" id="devs" style="margin-top:8px"></div>
   </div>
 
   <div class="card">
     <div class="row" style="justify-content:space-between">
-      <strong>2. 填报当天读数</strong>
-      <span class="muted">判定即时：<span style="color:var(--ok)">绿=范围内</span> / <span style="color:var(--bad)">红=超范围</span></span>
+      <strong data-i18n="entry.formTitle">2. 填报当天读数</strong>
+      <span class="muted"><span data-i18n="entry.judgeHint">判定即时：</span><span style="color:var(--ok)" data-i18n="entry.inRangeWord">绿=范围内</span> / <span style="color:var(--bad)" data-i18n="entry.outRangeWord">红=超范围</span></span>
     </div>
     <div class="row" style="margin:8px 0">
-      <label class="muted" for="recBy">填报人</label>
-      <select id="recBy" style="max-width:180px">
-        <option value="tech_a">tech_a</option>
-        <option value="tech_b">tech_b</option>
-      </select>
+      <label class="muted" for="recBy" data-i18n="entry.recorder">填报人</label>
+      <select id="recBy" style="max-width:220px"></select>
     </div>
-    <div id="items"><p class="muted">请先选设备。</p></div>
-    <button class="primary submit" id="send">提交本机今日全部读数</button>
+    <div id="items"><p class="muted" data-i18n="entry.pickFirst">先选设备。</p></div>
+    <button class="primary submit" id="send" data-i18n="entry.submit">提交本机今日全部读数</button>
     <div id="msg"></div>
   </div>
 </main>
+<script src="/static/i18n.js"></script>
 <script src="/static/offline.js"></script>
 <script>
 /* 判定与后端 logic.judge 同口径；最终标记以后端响应为准（前端只负责即时反馈）。
-   select 项：options 第一个值 = 正常态。 */
+   select 项：options 第一个值 = 正常态。所有文案走 i18n.js 字典，不许在这里硬编。 */
 let EQ = [], cur = null, ITEMS = [];
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const todayISO = () => new Date().toLocaleDateString('en-CA');
+function flash(kind, html){ $('#msg').innerHTML = '<div class="result '+kind+'">'+html+'</div>'; }
+window.PI_ON_LANG_CHANGE = () => { renderDevices(EQ); loadItems(true); };
 
 function baselineText(it){
-  if (it.input_type === 'select') return '基准 ' + (it.options_list||[]).join(' / ') + '（正常＝' + (it.options_list||[])[0] + '）';
-  const u = it.unit ? ' ' + it.unit : '';
-  return '基准 ' + it.min_safe + ' – ' + it.max_safe + u;      // 填前就有参照，常驻灰字
+  if (it.input_type === 'select') return t('entry.baselineSelect', {opts: (it.options_list||[]).join(' / '), ok: (it.options_list||[])[0]});
+  return t('entry.baseline', {min: it.min_safe, max: it.max_safe, unit: it.unit || ''});
 }
 function judge(it, numV, txtV){
   if (it.input_type === 'select'){
     if (!txtV) return {state:'empty'};
-    const ok = txtV === (it.options_list||[])[0];
-    return {state: ok ? 'in' : 'out'};
+    return {state: (txtV === (it.options_list||[])[0]) ? 'in' : 'out'};
   }
   if (numV === '' || numV == null) return {state:'empty'};
   const v = Number(numV);
-  if (!isFinite(v)) return {state:'out', why:'不是数字'};
-  if (it.min_safe == null || it.max_safe == null) return {state:'empty', why:'基准未配'};
-  if (v < it.min_safe) return {state:'out', why:'低于下限 ' + it.min_safe};
-  if (v > it.max_safe) return {state:'out', why:'高于上限 ' + it.max_safe};
+  if (!isFinite(v)) return {state:'out', why: t('entry.notNumber', {})};
+  if (it.min_safe == null || it.max_safe == null) return {state:'empty'};
+  if (v < it.min_safe) return {state:'out', why: t('entry.belowMin', {v: it.min_safe})};
+  if (v > it.max_safe) return {state:'out', why: t('entry.aboveMax', {v: it.max_safe})};
   return {state:'in'};
 }
 
+/* 取数一律带 lang=当前界面语言：服务端虽然也看 Accept-Language，但界面语言才是用户选的，
+   否则中文界面上会出现英文名字（12-04 实测过这个 bug）。 */
+function withLang(path){
+  return path + (path.indexOf('?') >= 0 ? '&' : '?') + 'lang=' + encodeURIComponent(PI_LANG);
+}
 async function api(path, opt){
-  const r = await fetch(path, opt);
+  const r = await fetch(withLang(path), opt);
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error((j && (j.detail || j.error)) || ('HTTP ' + r.status));
   return j;
@@ -82,35 +86,41 @@ function renderDevices(list){
   $('#devs').innerHTML = list.map(e => `
     <button class="dev ${cur===e.id?'on':''}" data-id="${e.id}">
       ${esc(e.name)} <small>${esc(e.code)}</small>
-      <span class="badge ${e.done_today?'yes':'no'}">${e.done_today ? '已填 ' + e.items_today : '未填 ' + e.items_missing + ' 项'}</span>
+      <span class="badge ${e.done_today?'yes':'no'}">${e.done_today ? t('entry.filled', {n: e.items_today}) : t('entry.notFilledN', {n: e.items_missing})}</span>
     </button>`).join('');
   document.querySelectorAll('.dev').forEach(b => b.onclick = () => {
-    if (cur !== +b.dataset.id) $('#msg').innerHTML = '';   // 只有换设备才清掉上一条提交结果
+    if (cur !== +b.dataset.id) $('#msg').innerHTML = '';
     cur = +b.dataset.id; loadItems(); renderDevices(list); });
+  const e = list.find(x => x.id === cur) || {};
+  $('#who').textContent = t('entry.filledOf', {a: e.items_today || 0, b: e.items_total || 0});
 }
 
 function rowHTML(it){
-  const t = it.today || {};
+  const td = it.today || {};
   const val = it.input_type === 'select'
-    ? `<select data-id="${it.id}" class="${t.is_out_of_range?'out':''}">
-         ${(it.options_list||[]).map(o=>`<option ${o===t.value_text?'selected':''}>${esc(o)}</option>`).join('')}
+    ? `<select data-id="${it.id}" class="${td.is_out_of_range?'out':''}">
+         ${(it.options_list||[]).map(o=>`<option ${o===td.value_text?'selected':''}>${esc(o)}</option>`).join('')}
        </select>`
     : `<input type="number" step="any" inputmode="decimal" data-id="${it.id}"
-         value="${t.value_number==null?'':esc(t.value_number)}" class="${t.value_number==null?'':(t.is_out_of_range?'out':'in')}">`;
-  return `<div class="item ${t.is_out_of_range?'out':(t.value_number!=null||t.value_text?'in':'')}" data-row="${it.id}">
-    <div class="top"><span class="name">${esc(it.item_name)}${it.is_cumulative?'<span class="unit">累计读数</span>':''}</span>
-      <span class="muted">${t.updated_at ? '改于 ' + esc(t.updated_at).slice(0,16) : (it.today ? '已于 ' + esc(t.reading_time||'') + ' 填报' : '未填')}</span></div>
+         value="${td.value_number==null?'':esc(td.value_number)}" class="${td.value_number==null?'':(td.is_out_of_range?'out':'in')}">`;
+  const state = td.updated_at ? t('entry.editedAt', {time: String(td.updated_at).slice(0,16)})
+              : (it.today ? t('entry.filledAt', {time: td.reading_time||''}) : t('entry.notFilled'));
+  return `<div class="item ${td.is_out_of_range?'out':(td.value_number!=null||td.value_text?'in':'')}" data-row="${it.id}">
+    <div class="top"><span class="name">${esc(it.item_name)}${it.is_cumulative?' <span class="unit" data-i18n="entry.cumulative">'+t('entry.cumulative')+'</span>':''}</span>
+      <span class="muted">${esc(state)}</span></div>
     <div class="baseline">${esc(baselineText(it))}</div>
     <div class="row">${val}</div>
-    <div class="action"><strong>超范围处置：</strong>${esc(it.out_of_range_action||'（此项无处置文案）')}
-      <span class="why"></span></div>
-    <details class="note"><summary>备注（可空）</summary>
-      <textarea data-note="${it.id}" rows="2" placeholder="异常经过、已采取动作…">${esc(t.note||'')}</textarea></details>
+    <div class="action"><strong>${esc(t('entry.actionLabel'))}</strong>${esc(it.out_of_range_action||'')}
+      <span class="why"></span>
+      <button class="sm copybtn" data-copy="${it.id}">${esc(t('entry.copy'))}</button></div>
+    <details class="note"><summary>${esc(t('entry.noteSummary'))}</summary>
+      <textarea data-note="${it.id}" rows="2" placeholder="${esc(t('entry.notePlaceholder'))}">${esc(td.note||'')}</textarea></details>
   </div>`;
 }
 
 function paint(it){
   const row = document.querySelector(`[data-row="${it.id}"]`);
+  if (!row) return;
   const inp = row.querySelector('[data-id]');
   const v = inp.value;
   const j = judge(it, it.input_type === 'select' ? null : v, it.input_type === 'select' ? v : null);
@@ -118,22 +128,53 @@ function paint(it){
   row.classList.toggle('in', j.state === 'in');
   inp.classList.toggle('out', j.state === 'out');
   inp.classList.toggle('in', j.state === 'in');
-  row.querySelector('.why').textContent = j.state === 'out' ? ('（' + (j.why || '超出基准范围') + '）') : '';
+  row.querySelector('.why').textContent = j.state === 'out' ? (j.why || '') : '';
+  const warn = row.querySelector('.warnmark');
+  if (j.state === 'out' && !warn){
+    const s = document.createElement('span');
+    s.className = 'warnmark'; s.textContent = ' ' + t('entry.warn');
+    row.querySelector('.name').appendChild(s);
+  } else if (j.state !== 'out' && warn) warn.remove();
 }
 
-async function loadItems(){
-  $('#items').innerHTML = '<p class="muted">读取中…</p>';
+async function loadItems(keepMsg){
+  if (!cur) return;
   const d = await api(`/api/equipment/${cur}/items`);
   ITEMS = d.items;
-  $('#items').innerHTML = ITEMS.map(rowHTML).join('') || '<p class="muted">此设备无检查项</p>';
+  $('#items').innerHTML = ITEMS.map(rowHTML).join('') || `<p class="muted">${esc(t('entry.noItems'))}</p>`;
   ITEMS.forEach(it => {
     const inp = document.querySelector(`[data-row="${it.id}"] [data-id]`);
     if (inp){ inp.oninput = () => paint(it); inp.onchange = () => paint(it); if (inp.value !== '') paint(it); }
+    const cb = document.querySelector(`[data-copy="${it.id}"]`);
+    if (cb) cb.onclick = () => copyIssue(it);
   });
+  if (!keepMsg) $('#msg').innerHTML = '';
+}
+
+/* §3-5 异常可复制：一键复制"设备/项目/读数/基准/时间"，方便直接贴给主管 */
+async function copyIssue(it){
+  const inp = document.querySelector(`[data-row="${it.id}"] [data-id]`);
+  const eq = EQ.find(x => x.id === cur) || {};
+  const lines = [
+    `${eq.name || ''} (${eq.code || ''})`,
+    `${it.item_name} / ${it.item_name_en || ''}`,
+    `${t('point.reading')}: ${inp ? inp.value : ''} ${it.unit || ''}`,
+    `${t('point.baseline')}: ${it.min_safe} – ${it.max_safe} ${it.unit || ''}`,
+    `${t('point.action')}: ${it.out_of_range_action || ''}`,
+    `${t('point.date')}: ${todayISO()} ${new Date().toLocaleTimeString('en-GB')}`,
+  ];
+  const text = lines.join('\n');
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(text);
+    else { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta);
+           ta.select(); document.execCommand('copy'); ta.remove(); }
+    window.__lastCopy = text;
+    $('#msg').innerHTML = `<div class="result ok">${esc(t('entry.copied'))}</div>`;
+  } catch (e) { $('#msg').innerHTML = `<div class="result bad">${esc(t('entry.copyFail', {msg: e.message}))}</div>`; }
 }
 
 $('#send').onclick = async () => {
-  if (!cur){ $('#msg').innerHTML = '<div class="result bad">先选设备。</div>'; return; }
+  if (!cur){ $('#msg').innerHTML = `<div class="result bad">${esc(t('entry.pickFirst'))}</div>`; return; }
   const readings = ITEMS.map(it => {
     const inp = document.querySelector(`[data-row="${it.id}"] [data-id]`);
     const note = document.querySelector(`[data-note="${it.id}"]`);
@@ -151,37 +192,45 @@ $('#send').onclick = async () => {
   } catch (e) { netErr = e; }
   try {
     if (netErr || (r && r.status >= 500)) {
-      const why = netErr ? '连不上服务器（离线或超时）' : ('服务器 ' + r.status + ' 出错');
       const n = await enqueueBatch(eq.code || ('EQ' + cur), cur, payload.reading_date, payload.recorded_by, readings);
       await renderOfflineBadge('offlineBadge');
-      $('#msg').innerHTML = `<div class="result bad">${esc(why)}：已把 ${n} 项暂存到本机浏览器，顶部角标「待补交 ${n} 条」，
-        <b>联网后 60 秒内自动补交</b>（同设备同项同一天只留最新一条）。</div>`;
+      const why = netErr ? t('offline.nowOffline', {n}) : t('offline.serverErr', {n, status: r.status});
+      $('#msg').innerHTML = `<div class="result bad">${esc(why)}</div>`;
     } else if (!r.ok) {
       const j = await r.json().catch(() => ({}));
-      $('#msg').innerHTML = `<div class="result bad">提交被拒绝（HTTP ${r.status}）：${esc(j.detail || '服务端校验不通过')}
-        <div class="muted">校验类错误不入离线队列，改了再交。</div></div>`;
+      $('#msg').innerHTML = `<div class="result bad">${esc(t('entry.reject', {status: r.status, msg: j.detail || ''}))}
+        <div class="muted">${esc(t('entry.rejectHint'))}</div></div>`;
     } else {
       const res = await r.json();
-    $('#msg').innerHTML = `<div class="result ${res.out_of_range?'bad':'ok'}">已存 ${res.saved} 项，其中 ${res.out_of_range} 项超范围。
-      ${res.items.filter(i=>i.is_out_of_range).map(i=>`<div>· ${esc(i.item_name||i.check_item_id)}：${esc(i.action)}</div>`).join('')}</div>`;
+      $('#msg').innerHTML = `<div class="result ${res.out_of_range?'bad':'ok'}">${esc(t('entry.saved', {n: res.saved, m: res.out_of_range}))}
+        ${res.items.filter(i=>i.is_out_of_range).map(i=>`<div>· ${esc(i.item_name||i.check_item_id)}: ${esc(i.action)}</div>`).join('')}</div>`;
       await boot(true);
     }
   } catch (e) {
-    $('#msg').innerHTML = `<div class="result bad">提交失败：${esc(e.message)}</div>`;
+    $('#msg').innerHTML = `<div class="result bad">${esc(t('entry.fail', {msg: e.message}))}</div>`;
   } finally { $('#send').disabled = false; renderOfflineBadge('offlineBadge'); }
 };
 
-/* ===== F1：QR/链接直达设备 =====
-   支持 /entry?eq=<设备code>&date=today （eq 也接受数字 id，大小写不敏感）。
-   找不到设备时给可选清单，绝不白屏。date 目前只认 today：录入表单固定填「今天」，
-   补交历史日期需要 /api/equipment/{id}/items 支持 date 参数（见 README §6 第 11 条）。 */
+/* QR/链接直达：/entry?eq=<设备code>&date=today（eq 也接受数字 id，大小写不敏感）
+   找不到设备给可选清单，绝不白屏；date 只认 today（录入页固定填报今天）。 */
 function pickFromQuery(){
   const u = new URLSearchParams(location.search);
   const eq = (u.get('eq') || '').trim(), date = (u.get('date') || '').trim().toLowerCase();
   let hit = null;
-  if (eq) hit = EQ.find(e => (e.code || '').toLowerCase() === eq.toLowerCase()) ||
-                  EQ.find(e => String(e.id) === eq);
+  if (eq) hit = EQ.find(e => (e.code || '').toLowerCase() === eq.toLowerCase()) || EQ.find(e => String(e.id) === eq);
   return {eq, date, hit};
+}
+
+async function loadStaff(){
+  const sel = $('#recBy');
+  const keep = sel.value;
+  try {
+    const d = await api('/api/staff');
+    sel.innerHTML = d.staff.map(s => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join('');
+    if (keep) sel.value = keep;
+  } catch (e) {
+    sel.innerHTML = '<option value="tech_a">tech_a</option><option value="tech_b">tech_b</option>';
+  }
 }
 
 async function boot(keep){
@@ -190,26 +239,29 @@ async function boot(keep){
   EQ = d.equipment; $('#today').textContent = d.date;
   const q = pickFromQuery();
   if (q.eq && !q.hit){
-    $('#msg').innerHTML = `<div class="result bad">没找到编号 <strong>${esc(q.eq)}</strong> 这台设备。<br>
-      可选：${EQ.map(e=>`${esc(e.code)}（${esc(e.name)}）`).join('、')}
-      <div class="muted" style="margin-top:4px">已按默认设备打开，仍可正常填报。</div></div>`;
+    $('#msg').innerHTML = `<div class="result bad">${esc(t('entry.notFound', {code: q.eq}))}<br>
+      ${esc(t('entry.notFoundOptions', {list: EQ.map(e => `${e.code}(${e.name})`).join(', ')}))}
+      <div class="muted" style="margin-top:4px">${esc(t('entry.notFoundFallback'))}</div></div>`;
   }
   if (!keep) cur = (q.hit ? q.hit.id : (EQ.length ? EQ[0].id : null));
   else if (q.hit && !cur) cur = q.hit.id;
   renderDevices(EQ);
   if (q.date && q.date !== 'today'){
     $('#msg').insertAdjacentHTML('afterbegin',
-      `<div class="result bad">链接里的 date=${esc(q.date)} 暂不支持：录入页固定填报今天（${esc(d.date)}）。</div>`);
+      `<div class="result bad">${esc(t('entry.dateUnsupported', {v: q.date, today: d.date}))}</div>`);
   }
   if (q.hit) $('#msg').insertAdjacentHTML('afterbegin',
-    `<div class="result ok">扫码直达：<strong>${esc(q.hit.name)} ${esc(q.hit.code)}</strong> · ${esc(d.date)}</div>`);
-  if (cur) await loadItems();
-  const e = EQ.find(x => x.id === cur) || {};
-  $('#who').textContent = '本机当天已填 ' + (e.items_today||0) + '/' + (e.items_total||0) + ' 项';
+    `<div class="result ok">${esc(t('entry.deepLink', {name: q.hit.name, code: q.hit.code, date: d.date}))}</div>`);
+  if (cur) await loadItems(keep);   // keep=true 时不清提示条：提交后的「已存 N 项」必须留在屏幕上
 }
-boot();
-/* F2：联网自动补交 —— online 事件 + 每 60s 探测；角标可点一下立刻试一次 */
-startOfflineAutoloop('offlineBadge', () => { if (cur) loadItems(); });
+
+(async function start(){
+  await loadStaff();
+  await boot();
+  startOfflineAutoloop('offlineBadge', () => { if (cur) loadItems(true); }, (sent) => {
+    if (sent > 0) flash('ok', esc(t('offline.replayed', {n: sent})));
+  });
+})();
 </script>
 </body>
 </html>

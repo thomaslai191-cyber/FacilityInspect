@@ -5,9 +5,10 @@
 """
 import datetime as dt
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 
 import db
+import i18n_data as I
 
 router = APIRouter()
 
@@ -32,7 +33,9 @@ def _norm_since(raw: str) -> str:
 
 
 @router.get("/api/alerts")
-def api_alerts(since: str = Query(..., description="ISO8601 带时区，例 2026-12-03T14:00:00Z")):
+def api_alerts(request: Request, since: str = Query(..., description="ISO8601 带时区，例 2026-12-03T14:00:00Z"),
+               lang: str | None = Query(None)):
+    L = I.lang_of(request, lang)
     """F3：只读「新产生的越界事件」，给外部班轮询用。
 
     口径（唯一，别处不再判）：
@@ -48,8 +51,8 @@ def api_alerts(since: str = Query(..., description="ISO8601 带时区，例 2026
     rows = c.execute(
         "SELECT r.id, r.reading_date, r.reading_time, r.value_number, r.value_text, r.recorded_by,"
         "       r.note, r.created_at, r.updated_at, r.check_item_id, r.equipment_id,"
-        "       e.name, e.code, ci.item_name, ci.unit, ci.min_safe, ci.max_safe,"
-        "       ci.out_of_range_action, ci.is_cumulative "
+        "       e.name, e.name_en, e.code, ci.item_name, ci.item_name_en, ci.unit, ci.min_safe, ci.max_safe,"
+        "       ci.out_of_range_action, ci.out_of_range_action_en, ci.is_cumulative "
         "FROM readings r JOIN equipment e ON e.id = r.equipment_id "
         "JOIN check_items ci ON ci.id = r.check_item_id "
         "WHERE r.is_out_of_range = 1 "
@@ -58,17 +61,23 @@ def api_alerts(since: str = Query(..., description="ISO8601 带时区，例 2026
     out = []
     for r in rows:
         val = r["value_number"] if r["value_number"] is not None else r["value_text"]
-        out.append({"equipment_code": r["code"], "equipment_name": r["name"],
-                    "check_item": r["item_name"], "check_item_id": r["check_item_id"],
+        out.append({"equipment_code": r["code"],
+                    "equipment_name_zh": r["name"], "equipment_name_en": r["name_en"],
+                    "equipment_name": I.pick(L, r["name"], r["name_en"]),
+                    "check_item_zh": r["item_name"], "check_item_en": r["item_name_en"],
+                    "check_item": I.pick(L, r["item_name"], r["item_name_en"]),
+                    "action_zh": r["out_of_range_action"], "action_en": r["out_of_range_action_en"],
+                    "action": I.pick(L, r["out_of_range_action"], r["out_of_range_action_en"]),
+                    "check_item_id": r["check_item_id"],
                     "reading": val, "unit": r["unit"] or "",
                     "baseline_min": r["min_safe"], "baseline_max": r["max_safe"],
                     "reading_date": r["reading_date"], "reading_time": r["reading_time"],
                     "recorded_by": r["recorded_by"], "note": r["note"],
-                    "action": r["out_of_range_action"], "is_cumulative": r["is_cumulative"],
+                    "is_cumulative": r["is_cumulative"],
                     "reading_id": r["id"], "created_at": r["created_at"], "updated_at": r["updated_at"],
                     "dedup_key": f"{r['code']}|{r['check_item_id']}|{r['reading_date']}"})
     c.close()
-    return {"since_utc": cut, "count": len(out), "alerts": out,
+    return {"since_utc": cut, "lang": L, "count": len(out), "alerts": out,
             "dedup_hint": "调用侧：CREATE TABLE IF NOT EXISTS alerts_sent(dedup_key TEXT PRIMARY KEY); "
                           "INSERT OR IGNORE INTO alerts_sent(dedup_key) VALUES (?); 5 分钟轮询一次"}
 

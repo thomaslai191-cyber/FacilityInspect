@@ -3,55 +3,63 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>设备贴纸（A4 打印）· 厂务点检</title>
+<title data-i18n="labels.title">设备贴纸</title>
 <link rel="stylesheet" href="/static/app.css">
 <style>
-  /* A4 打印：每页 6 张（3 列 × 2 行），贴纸 = 设备中文名 + 编号 + QR */
+  /* A4 打印：每页 6 张（3 列 × 2 行），贴纸 = 中文名 + English + 编号 + QR */
   @page { size: A4 portrait; margin: 12mm; }
   .sheet{display:grid;grid-template-columns:repeat(3,1fr);gap:8mm}
   .st{border:1px dashed #9ca3af;border-radius:10px;padding:10px;text-align:center;
       break-inside:avoid;page-break-inside:avoid;background:#fff}
   .st h3{margin:0 0 2px;font-size:19px}
+  .st .en{font-size:14px;color:#374151;margin:0 0 2px}
   .st .code{font-size:14px;color:#374151;letter-spacing:1px}
   .st .qr{display:flex;justify-content:center;margin:8px 0 4px}
   .st .url{font-size:10px;color:#6b7280;word-break:break-all}
   .st .tip{font-size:11px;color:#111827;margin-top:4px}
+  .st .reprint{font-size:11px;color:#b45309;margin-top:2px}
   .ctrl{background:#fff}
+  .foot{font-size:11px;color:#6b7280;margin-top:8mm;text-align:center}
   @media print{ header,nav,.ctrl,#hint{display:none !important}
                 body{background:#fff} .sheet{gap:6mm} .st{border-color:#6b7280} }
 </style>
 </head>
 <body>
 <header>
-  <h1>设备贴纸</h1>
-  <nav><a href="/entry">录入</a><a href="/chart">图表</a><a href="/dashboard">管理</a></nav>
+  <h1 data-i18n="labels.title">设备贴纸</h1>
+  <nav>
+    <a href="/entry" data-i18n="nav.entry">录入</a>
+    <a href="/chart" data-i18n="nav.chart">图表</a>
+    <a href="/dashboard" data-i18n="nav.dashboard">管理</a>
+  </nav>
 </header>
 <main>
   <div class="card ctrl">
     <div class="row">
-      <label class="muted" for="base">链接前缀（base URL）</label>
+      <label class="muted" for="base" data-i18n="labels.baseLabel">链接前缀（base URL）</label>
       <input type="text" id="base" style="flex:1;min-width:220px">
     </div>
-    <p class="muted" id="hint"><b>在装了 exe 的那台电脑上打开本页打印</b>（每台电脑各自一份服务与数据）。
-       同一网段的手机/其他电脑只开浏览器访问横幅上那个地址，不需要装东西。
-       默认 = 你现在打开本页的地址（<code>location.origin</code>），源码里不写死 IP 或协议；
-       换端口/换机器后请重新打印（QR 里编的就是当时的访问地址）。QR 内容 =
-       <code>&lt;base&gt;/entry?eq=&lt;编号&gt;&amp;date=today</code>。</p>
-    <button class="primary" onclick="window.print()">打印（A4）</button>
-    <span class="muted">建议：A4、无边距或窄边距、每页 6 张</span>
+    <p class="muted" id="hint" data-i18n="labels.hint"></p>
+    <div class="row">
+      <button class="primary" id="printBtn" data-i18n="labels.print">打印（A4）</button>
+      <span class="muted" data-i18n="labels.printTip"></span>
+    </div>
   </div>
-  <div class="sheet" id="sheet"><p class="muted">读取设备清单…</p></div>
+  <div class="sheet" id="sheet"><p class="muted" data-i18n="labels.loading"></p></div>
+  <div class="foot" id="foot"></div>
 </main>
+<script src="/static/i18n.js"></script>
 <script src="/static/vendor/qrcode.min.js"></script>
 <script>
-/* QR 生成：本地 qrcode.min.js（抄自 https://github.com/davidshimjs/qrcodejs ，MIT）——见该文件头注释 */
+/* QR 生成用本地 qrcode.min.js（来源与许可见该文件头注释与 NOTICE.md）；页面零外链。 */
 let EQ = [];
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+window.PI_ON_LANG_CHANGE = () => render();
 
 function defaultBase(){
   // 一律用当前 origin（同源就同源，走域名/反代就用域名）——源码里不写死任何 IP 或协议。
-  // 只有当用户把输入框清空时，才回退到 localStorage 里保存的默认值（可在设置里改，不硬编在代码里）。
+  // 只有当用户把输入框清空时，才回退到 localStorage 里保存的默认值。
   return location.origin || (localStorage.getItem('pi_base_url') || '');
 }
 function urlFor(code){ return $('#base').value.replace(/\/+$/,'') + '/entry?eq=' + encodeURIComponent(code) + '&date=today'; }
@@ -59,10 +67,11 @@ function render(){
   $('#sheet').innerHTML = EQ.map(e => `
     <div class="st">
       <h3>${esc(e.name)}</h3>
+      <div class="en">${esc(e.name_en || '')}</div>
       <div class="code">${esc(e.code)}</div>
       <div class="qr" data-qr="${esc(e.code)}"></div>
-      <div class="tip">扫码 = 直接打开本机当天填报表</div>
-      <div class="tip" style="color:#b45309">若换服务器 / 换端口，需重新打印</div>
+      <div class="tip">${esc(t('labels.tipScan'))}</div>
+      <div class="reprint">${esc(t('labels.tipReprint'))}</div>
       <div class="url">${esc(urlFor(e.code))}</div>
     </div>`).join('');
   document.querySelectorAll('[data-qr]').forEach(box => {
@@ -70,17 +79,19 @@ function render(){
     new QRCode(box, {text: urlFor(box.dataset.qr), width: 132, height: 132,
                      correctLevel: QRCode.CorrectLevel.L});
   });
+  $('#foot').textContent = t('labels.tipReprint');
 }
 (async () => {
-  EQ = (await (await fetch('/api/equipment')).json()).equipment;
+  EQ = (await (await fetch('/api/equipment?lang=' + PI_LANG)).json()).equipment;
   const saved = localStorage.getItem('pi_base_url');
   $('#base').value = defaultBase() || saved || '';
   $('#base').addEventListener('input', () => {
     const v = $('#base').value.trim();
-    if (v) localStorage.setItem('pi_base_url', v);   // 记住用户显式填过的地址
-    else $('#base').value = localStorage.getItem('pi_base_url') || '';  // 清空才回退到设置项
+    if (v) localStorage.setItem('pi_base_url', v);
+    else $('#base').value = localStorage.getItem('pi_base_url') || '';
     render();
   });
+  $('#printBtn').onclick = () => window.print();
   render();
 })();
 </script>
