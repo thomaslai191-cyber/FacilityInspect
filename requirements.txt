@@ -4,3 +4,13 @@ uvicorn==0.46.0
 pydantic==2.12.5
 # sqlite3 = Python 标准库（libsqlite3 3.50.4），无额外依赖
 # Chart.js 4.4.7 UMD 已本地化：static/vendor/chart.umd.min.js（205,889B）—— 页面不引 CDN
+
+# 内部工单 自动采集。钉死版本的原因：pymodbus 3.7+ 把 slave= 改名 device_id=、
+# 3.16 又移除了 ModbusSlaveContext 与 constants.Endian —— 不钉版本，exe 在某天重装依赖后
+# 会静默解错数（比报错更糟）。升级必须同步改 collector.py 的调用与自检。
+pymodbus==3.16.3
+pyserial==3.5
+
+# 内部工单 前置：mDNS/DNS-SD 枚举。注意 PyPI 包名是 zeroconf，
+# "python-zeroconf" 是项目名 —— 直接 pip install python-zeroconf 会找不到包（12-07 实测）。
+zeroconf==0.154.0

@@ -13,7 +13,10 @@
     <a href="/entry" data-i18n="nav.entry">录入</a>
     <a href="/chart" class="on" data-i18n="nav.chart">图表</a>
     <a href="/dashboard" data-i18n="nav.dashboard">管理</a>
+    <a href="/collect" data-i18n="nav.collect"></a>
     <a href="/labels" data-i18n="nav.labels"></a>
+    <a href="/api/export/daily?fmt=html" data-i18n="nav.print"></a>
+    <a href="/api/export/daily?fmt=csv" data-i18n="nav.export"></a>
   </nav>
 </header>
 <main>
@@ -30,6 +33,10 @@
       <input type="date" id="to" style="max-width:160px">
       <button id="applyCk" data-i18n="chart.apply">应用</button>
     </div>
+    <div class="row" style="margin-top:8px">
+      <label class="muted"><input type="checkbox" id="withAuto"> <span data-i18n="chart.withAuto"></span></label>
+      <span class="muted" id="autoHint"></span>
+    </div>
     <div class="row" style="margin-top:10px">
       <span class="muted" data-i18n="chart.device">设备</span>
       <button id="allEq" class="sm on" data-i18n="chart.all">全部</button>
@@ -39,6 +46,13 @@
   </div>
   <div id="charts"><p class="muted">…</p></div>
   <div id="months"></div>
+  <!-- 内部工单：网格视图，列按 frequency 自适应（daily/weekly/monthly/per_shift） -->
+  <div class="card" id="gridCard">
+    <div class="row" style="justify-content:space-between">
+      <strong data-i18n="flex.gridTitle">网格视图</strong><span class="muted" id="gridHint"></span>
+    </div>
+    <div id="gridBox"><p class="muted">…</p></div>
+  </div>
 </main>
 <dialog id="pt">
   <div class="card">
@@ -55,10 +69,12 @@
    配色常量在下面 BAND / GAP；文案全部走 i18n 字典。 */
 const BAND = {line:'#16a34a', fill:'rgba(0,180,0,0.12)', bad:'#dc2626', good:'#1d4ed8'};
 const GAP = '#f59e0b';
-let days = 7, selEq = null, data = null, charts = [];
+let days = 7, selEq = null, data = null, charts = [], AUTO = {};
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const iso = d => d.toISOString().slice(0,10);
+// 必须用本地日期：toISOString() 是 UTC，在 KL 00:00–07:59 之间会比本地日小一天，
+// 结果"30 天"窗口与自动值查询都少一天（实测：今日有自动值的点 0 个，而库里明明有 4 个）。
+const iso = d => d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
 window.PI_ON_LANG_CHANGE = () => { renderLegend(); load(); };
 
 function renderLegend(){
@@ -83,6 +99,18 @@ function bandDatasets(labels, it){
 }
 function destroy(){ charts.forEach(c=>c.destroy()); charts = []; }
 
+async function loadAuto(){
+  // 「含自动序列」默认关：开着才会去取，关掉时视图与以前逐字一致
+  if (!document.getElementById('withAuto').checked) { AUTO = {}; return; }
+  const rg = (typeof range === 'function') ? range() : {to: todayISO()};
+  const r = await (await fetch('/api/auto/summary?date=' + (rg.to || todayISO()) + '&lang=' + PI_LANG)).json();
+  AUTO = {};
+  (r.items || []).forEach(it => { AUTO[it.equipment_id + '-' + it.check_item_id] = it; });
+  document.getElementById('autoHint').textContent = t('chart.autoN', {n: (r.items || []).length});
+}
+
+function todayISO(){ const d=new Date(); return iso(d); }
+
 function lineChart(canvas, item, pts, eq){
   const labels = pts.map(p=>p.date.slice(5));
   const ds = bandDatasets(labels, item).concat([{
@@ -94,6 +122,14 @@ function lineChart(canvas, item, pts, eq){
     pointBorderColor: pts.map(p=>p.is_out_of_range?'#7f1d1d':'transparent'),
     pointHoverRadius: 8
   }]);
+  const key = eq.equipment_id + '-' + item.check_item_id;
+  if (window.WITH_AUTO && AUTO[key]) {
+    const a = AUTO[key];
+    ds.push({label: t('chart.autoSeries') + ' · ' + (a.last_value == null ? '—' : a.last_value) +
+                   (a.unit ? ' ' + a.unit : ''),
+             data: labels.map(()=>a.last_value), borderColor:'#7c3aed', borderDash:[4,3],
+             borderWidth:2, pointRadius:0, fill:false, order:2});
+  }
   const c = new Chart(canvas, {type:'line', data:{labels, datasets:ds},
     options:{responsive:true, maintainAspectRatio:false, animation:false,
       interaction:{mode:'nearest', intersect:true},
@@ -160,6 +196,8 @@ function openPoint(eq, item, p){
 }
 async function load(){
   destroy();
+  window.WITH_AUTO = document.getElementById('withAuto') && document.getElementById('withAuto').checked;
+  await loadAuto();
   const r = range();
   const q = new URLSearchParams({from:r.from, to:r.to, lang:PI_LANG});
   if (selEq) q.set('equipment_id', selEq);
@@ -184,7 +222,34 @@ async function load(){
   });
   if (!$('#charts').innerHTML.trim()) $('#charts').innerHTML = `<p class="muted">${esc(t('chart.noData'))}</p>`;
   months();
+  renderGrid();
 }
+async function renderGrid(){
+  const box = document.getElementById('gridBox'); if (!box) return;
+  // chart.html 用 selEq（可能为 null = 全部设备里的第一个），语言变量沿用本页的 PI_LANG
+  const eq = selEq || (data && data.series && data.series.length ? data.series[0].equipment_id : null);
+  if (!eq) { box.innerHTML = '<p class="muted">' + esc(t('entry.pickFirst')) + '</p>'; return; }
+  const r = await (await fetch('/api/grid?equipment_id=' + eq + '&lang=' + PI_LANG)).json();
+  if (!r.items) { box.innerHTML = '<p class="muted">' + esc(r.detail || '') + '</p>'; return; }
+  const FREQ = {daily:'flex.freqDaily', per_shift:'flex.freqPerShift', weekly:'flex.freqWeekly',
+                monthly:'flex.freqMonthly', yearly:'flex.freqYearly'};
+  document.getElementById('gridHint').textContent = r.code + ' · ' + r.year + ' · ' + t(FREQ[r.default_frequency]);
+  box.innerHTML = r.items.map(it => {
+    const shift = it.frequency === 'per_shift';
+    const SHIFT = {M: 'flex.shiftMorning', E: 'flex.shiftEvening', N: 'flex.shiftNight'};
+    // 每班三列的标签是 M/E/N（后端按 reading_time 小时分桶），不能拿 +label 当数组下标
+    const heads = it.cells.map(c => shift
+      ? `<th>${esc(t(SHIFT[c.label] || 'flex.shiftMorning'))}</th>`
+      : `<th>${esc(c.label)}</th>`).join('');
+    const tds = it.cells.map(c => `<td class="num ${c.out ? 'out' : (c.filled ? '' : 'muted')}">${
+      c.value == null ? '·' : esc(c.value)}</td>`).join('');
+    return `<div style="margin-bottom:8px"><strong>${esc(it.item_name)}</strong>
+      <span class="muted"> ${esc(it.unit || '')} · ${esc(t(FREQ[it.frequency] || 'flex.freqDaily'))}</span>
+      <div style="overflow-x:auto"><table class="grid"><thead><tr>${heads}</tr></thead>
+      <tbody><tr>${tds}</tr></tbody></table></div></div>`;
+  }).join('');
+}
+
 async function months(){
   const q = new URLSearchParams({lang:PI_LANG});
   if (selEq) q.set('equipment_id', selEq);
@@ -210,6 +275,7 @@ function bootBtns(eq){
   document.querySelectorAll('.rng').forEach(b=>b.onclick=()=>{
     days=+b.dataset.days; $('#from').value=''; $('#to').value='';
     document.querySelectorAll('.rng').forEach(x=>x.classList.toggle('on', x===b)); load(); });
+  $('#withAuto').onchange = () => load();
   $('#applyCk').onclick = ()=>{ if($('#from').value&&$('#to').value){ document.querySelectorAll('.rng').forEach(x=>x.classList.remove('on')); load(); } };
   $('#ptClose').onclick = ()=> $('#pt').close();
   if (selEq) mark();

@@ -14,7 +14,10 @@
     <a href="/entry" data-i18n="nav.entry">录入</a>
     <a href="/chart" data-i18n="nav.chart">图表</a>
     <a href="/dashboard" class="on" data-i18n="nav.dashboard">管理</a>
+    <a href="/collect" data-i18n="nav.collect"></a>
     <a href="/labels" data-i18n="nav.labels"></a>
+    <a href="/api/export/daily?fmt=html" data-i18n="nav.print"></a>
+    <a href="/api/export/daily?fmt=csv" data-i18n="nav.export"></a>
   </nav>
 </header>
 <main>
@@ -75,6 +78,27 @@
       <th data-i18n="dash.colRange"></th><th data-i18n="dash.colType"></th><th data-i18n="dash.colState"></th><th></th>
     </tr></thead><tbody id="itTbl"></tbody></table>
   </div>
+
+  <!-- 内部工单：族 / 模板 / 批量编号 / 药剂，全在这里改，不动代码 -->
+  <div class="card" id="flex">
+    <div class="row" style="justify-content:space-between">
+      <strong data-i18n="flex.title">通用化配置</strong><span class="muted" data-i18n="flex.hint"></span>
+    </div>
+    <div class="row" style="margin:8px 0 4px">
+      <button class="sm" id="btnAddFamily"></button>
+      <button class="sm" id="btnAddChem"></button>
+    </div>
+    <div class="tblwrap"><table><thead><tr>
+      <th data-i18n="flex.families"></th><th data-i18n="flex.prefix"></th><th data-i18n="flex.digits"></th>
+      <th data-i18n="flex.mode"></th><th data-i18n="flex.freq"></th><th></th><th></th>
+    </tr></thead><tbody id="famTbl"></tbody></table></div>
+    <div id="tplTbl"></div>
+    <div class="row" style="margin:10px 0 4px"><strong data-i18n="flex.chemicals">药剂清单</strong></div>
+    <table><thead><tr>
+      <th data-i18n="dash.colCode"></th><th data-i18n="dash.colDevice"></th><th>name_en</th>
+      <th data-i18n="dash.colState"></th><th></th>
+    </tr></thead><tbody id="chemTbl"></tbody></table>
+  </div>
   <div id="msg"></div>
 </main>
 <dialog id="ed">
@@ -104,6 +128,7 @@
 </dialog>
 <script src="/static/i18n.js"></script>
 <script src="/static/master.js"></script>
+<script src="/static/flex.js"></script>
 <script>
 let role = localStorage.getItem('pi_role') || 'tech', editing = null;
 const $ = s => document.querySelector(s);

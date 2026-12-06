@@ -15,7 +15,10 @@
     <a href="/entry" class="on" data-i18n="nav.entry">录入</a>
     <a href="/chart" data-i18n="nav.chart">图表</a>
     <a href="/dashboard" data-i18n="nav.dashboard">管理</a>
+    <a href="/collect" data-i18n="nav.collect"></a>
     <a href="/labels" data-i18n="nav.labels"></a>
+    <a href="/api/export/daily?fmt=html" data-i18n="nav.print"></a>
+    <a href="/api/export/daily?fmt=csv" data-i18n="nav.export"></a>
   </nav>
 </header>
 <main>
@@ -34,6 +37,11 @@
     <div class="row" style="margin:8px 0">
       <label class="muted" for="recBy" data-i18n="entry.recorder">填报人</label>
       <select id="recBy" style="max-width:220px"></select>
+      <!-- ⑤ 复核人：显示与否由该机器所属族的 checked_by_mode 决定（off/optional/required） -->
+      <span id="chkWrap" style="display:none">
+        <label class="muted" for="chkBy" data-i18n="flex.checkedBy">复核人</label>
+        <select id="chkBy" style="max-width:220px"></select>
+      </span>
     </div>
     <div id="items"><p class="muted" data-i18n="entry.pickFirst">先选设备。</p></div>
     <button class="primary submit" id="send" data-i18n="entry.submit">提交本机今日全部读数</button>
@@ -53,8 +61,14 @@ function flash(kind, html){ $('#msg').innerHTML = '<div class="result '+kind+'">
 window.PI_ON_LANG_CHANGE = () => { renderDevices(EQ); loadItems(true); };
 
 function baselineText(it){
-  if (it.input_type === 'select') return t('entry.baselineSelect', {opts: (it.options_list||[]).join(' / '), ok: (it.options_list||[])[0]});
-  return t('entry.baseline', {min: it.min_safe, max: it.max_safe, unit: it.unit || ''});
+  const opts = it.options_list || [];
+  if (it.input_type === 'select') {
+    if (!opts.length) return t('flex.noBaseline');          // 模板没配 options：说"未设范围"，不印 undefined
+    return t('entry.baselineSelect', {opts: opts.join(' / '), ok: opts[0]});
+  }
+  if (it.min_safe == null && it.max_safe == null) return t('flex.noBaseline');
+  return t('entry.baseline', {min: it.min_safe == null ? '—' : it.min_safe,
+                              max: it.max_safe == null ? '—' : it.max_safe, unit: it.unit || ''});
 }
 function judge(it, numV, txtV){
   if (it.input_type === 'select'){
@@ -93,13 +107,14 @@ function renderDevices(list){
     cur = +b.dataset.id; loadItems(); renderDevices(list); });
   const e = list.find(x => x.id === cur) || {};
   $('#who').textContent = t('entry.filledOf', {a: e.items_today || 0, b: e.items_total || 0});
+  applyCheckedByMode();   // 换设备就要重算复核人框的显示与必填（⑤）
 }
 
 function rowHTML(it){
   const td = it.today || {};
   const val = it.input_type === 'select'
     ? `<select data-id="${it.id}" class="${td.is_out_of_range?'out':''}">
-         ${(it.options_list||[]).map(o=>`<option ${o===td.value_text?'selected':''}>${esc(o)}</option>`).join('')}
+         ${chemOpts(it, td).map(o=>`<option ${o===td.value_text?'selected':''}>${esc(o)}</option>`).join('')}
        </select>`
     : `<input type="number" step="any" inputmode="decimal" data-id="${it.id}"
          value="${td.value_number==null?'':esc(td.value_number)}" class="${td.value_number==null?'':(td.is_out_of_range?'out':'in')}">`;
@@ -185,7 +200,15 @@ $('#send').onclick = async () => {
   }).filter(r => r.value_text || (r.value_number !== null && isFinite(r.value_number)));
   $('#send').disabled = true;
   const eq = EQ.find(x => x.id === cur) || {};
+  const chk = document.getElementById('chkBy');
+  const mode = chk.closest('#chkWrap').style.display === 'none' ? 'off' : (chk.required ? 'required' : 'optional');
+  if (mode === 'required' && !(chk.value || '').trim()) {
+    $('#send').disabled = false;
+    flash('bad', esc(t('flex.checkedByReq')));
+    return;
+  }
   const payload = {equipment_id: cur, reading_date: todayISO(), recorded_by: $('#recBy').value, readings};
+  if (mode !== 'off') payload.checked_by = (chk.value || '').trim() || null;
   let r = null, netErr = null;
   try {
     r = await fetch('/api/readings/batch', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
@@ -221,16 +244,52 @@ function pickFromQuery(){
   return {eq, date, hit};
 }
 
+let FLEXCFG = {mode: 'optional', byCode: {}};
+
+function chemOpts(it, td){
+  // 约定：select 项的 options 写 @chemicals 就从药剂清单取；这样"哪些是药剂下拉"是数据
+  const raw = (it.options || '') + '';
+  if (raw.trim() === '@chemicals') return (CHEMICALS.length ? CHEMICALS : (it.options_list || []));
+  return it.options_list || [];
+}
+
+async function loadEntryConfig(){
+  // 界面语言要显式带上：Accept-Language 会把服务端语言带偏（12-06 踩过）
+  const d = await api('/api/entry-config?lang=' + (PI_LANG || 'zh'));
+  FLEXCFG.byCode = {};
+  (d.equipment || []).forEach(e => { FLEXCFG.byCode[e.code] = e; });
+  CHEMICALS = d.chemicals || [];
+  return d;
+}
+
+function applyCheckedByMode(){
+  const eq = EQ.find(x => x.id === cur) || {};
+  const cfg = FLEXCFG.byCode[eq.code] || {};
+  const mode = cfg.checked_by_mode || 'optional';
+  const wrap = document.getElementById('chkWrap'), sel = document.getElementById('chkBy');
+  if (mode === 'off') { wrap.style.display = 'none'; sel.required = false; return; }
+  wrap.style.display = '';
+  sel.required = (mode === 'required');
+  sel.innerHTML = '<option value="">—</option>' + STAFF.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+  const sg = cfg.signoff || {};
+  if (sg.checked_by) sel.value = sg.checked_by;
+  if (mode === 'required' && !sel.value) sel.setAttribute('data-need', '1'); else sel.removeAttribute('data-need');
+}
+
+let STAFF = ['tech_a', 'tech_b'], CHEMICALS = [];
+
 async function loadStaff(){
   const sel = $('#recBy');
   const keep = sel.value;
   try {
     const d = await api('/api/staff');
-    sel.innerHTML = d.staff.map(s => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join('');
+    STAFF = (d.staff || []).map(s => s.name);
+    sel.innerHTML = STAFF.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
     if (keep) sel.value = keep;
   } catch (e) {
     sel.innerHTML = '<option value="tech_a">tech_a</option><option value="tech_b">tech_b</option>';
   }
+  applyCheckedByMode();
 }
 
 async function boot(keep){
@@ -243,6 +302,8 @@ async function boot(keep){
       ${esc(t('entry.notFoundOptions', {list: EQ.map(e => `${e.code}(${e.name})`).join(', ')}))}
       <div class="muted" style="margin-top:4px">${esc(t('entry.notFoundFallback'))}</div></div>`;
   }
+  if (!EQ.length) { $('#items').innerHTML = '<div class="muted">' + esc(t('flex.entry.none')) + '</div>';
+    $('#send').disabled = true; return; }
   if (!keep) cur = (q.hit ? q.hit.id : (EQ.length ? EQ[0].id : null));
   else if (q.hit && !cur) cur = q.hit.id;
   renderDevices(EQ);
@@ -256,6 +317,7 @@ async function boot(keep){
 }
 
 (async function start(){
+  try { await loadEntryConfig(); } catch (e) { /* 拿不到配置就退回 optional，不拦填报 */ }
   await loadStaff();
   await boot();
   startOfflineAutoloop('offlineBadge', () => { if (cur) loadItems(true); }, (sent) => {

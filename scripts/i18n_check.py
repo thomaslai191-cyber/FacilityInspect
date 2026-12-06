@@ -14,6 +14,13 @@ import os
 import re
 import sys
 
+if hasattr(sys.stdout, "reconfigure"):      # 12-07 维护者 抓到：默认 cp1252 控制台下中文 print 直接 UnicodeEncodeError
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATIC = os.path.join(ROOT, "static")
 CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\u3000-\u303f\uff00-\uffef\u2488-\u24ff\u2190-\u21bb\u2500-\u257f]")

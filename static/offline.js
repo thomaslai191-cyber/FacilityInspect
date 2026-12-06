@@ -1,4 +1,4 @@
-/* 内部工单 —— F2 离线暂存与自动补交（车间只有 Android）
+/* F2 离线暂存与自动补交（车间只有 Android）
  *
  * 依赖：无。不引外部脚本源、不引构建链，单文件手写（Done-When d 的 grep 口径）。
  * 逻辑抄自 jakearchibald/idb（https://github.com/jakearchibald/idb ，ISC）——

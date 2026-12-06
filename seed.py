@@ -9,13 +9,16 @@
     · 加设备 .............................. DEVICES（:22）
     · 加检查项 ............................. ITEMS 末尾加一行即可（id 自动编号）
     · 故意越界的示例读数（演示红点用）........ ANOMALIES（:96）
-注：所有 min_safe/max_safe 是 Thomas 12-03 指定的**占位值**，上线前必须由厂务确认。
+注：所有 min_safe/max_safe 是 厂方 12-03 指定的**占位值**，上线前必须由厂务确认。
 """
 import argparse
 import datetime as dt
+import json
+import os
 import random
 
 import db
+import families
 import logic
 
 DEVICES = [
@@ -91,7 +94,21 @@ CUM_BASE = {"AC-01|运行小时数": 12480, "BL-01|运行小时数": 23350,
 CUM_STEP = {"AC-01|运行小时数": (8, 10), "BL-01|运行小时数": (20, 24),
             "EM-01|有功电量": (900, 1200), "PV-01|发电量": (80, 150)}
 
+def say(msg):
+    """打印，但控制台编码不支持中文时降级成 ASCII —— 一次 print 不该把首次启动整个打死。
+
+    实测踩到：cp1252 下 print("[preset=empty] 族=7…") 抛 UnicodeEncodeError，
+    库已经灌好、进程却退出，用户看到的是"双击没反应"。
+    """
+    try:
+        print(msg)
+    except UnicodeEncodeError:
+        print(str(msg).encode("ascii", "replace").decode("ascii"))
+
+
 DAYS = 7
+# 内部工单：自备预置包的清单数据目录（含公司名与机器代号，不进公开仓）
+PRESET_ITEMS_DIR = os.environ.get("PRESET_ITEMS_DIR", "")
 SEED_RNG = 20261203
 
 
@@ -105,7 +122,7 @@ def _normal_value(rnd, lo, hi):
 
 
 # ── 内部工单：双语字段 ────────────────────────────────────────────
-# 英文名不是自创：设备英文名逐条来自 Thomas 原始需求；检查项英文名按标准工程术语。
+# 英文名不是自创：设备英文名逐条来自 厂方 原始需求；检查项英文名按标准工程术语。
 # 英文处置文案由本工具翻译（祈使句、≤120 字符），术语与列名对齐。
 EQUIP_NAME_EN = {"AC-01": "Air Compressor", "AD-01": "Air Dryer", "BL-01": "Boiler",
                  "CT-01": "Cooling Tower", "EM-01": "Energy Meter", "PV-01": "Solar"}
@@ -149,7 +166,7 @@ ACTION_EN = {
     "检查组串电流不平衡": "Check string current imbalance.",
 }
 
-# 填报人清单占位（Thomas 12-04 要求"免手输姓名"）：真实名单待他给，先放两个可用示例
+# 填报人清单占位（厂方 12-04 要求"免手输姓名"）：真实名单待他给，先放两个可用示例
 STAFF_SEED = [(1, "Wai Ling", "Wai Ling"), (2, "Ahmad", "Ahmad")]
 
 
@@ -193,8 +210,22 @@ def _hist_start(today):
     return (first_this - dt.timedelta(days=1)).replace(day=1)
 
 
-def seed(conn, reset=False, today=None):
+def seed(conn, reset=False, today=None, preset="demo", preset_dir=None):
+    """preset（内部工单）：
+      empty   = 只建表 + 7 个族模板，**零机器**（新公司首次用）
+      demo    = 现有 6 台演示设备 + 22 项（默认；基线 readings 挂在它上面，别删）
+      其它名字 = 读 presets/<名字>.json 的自备包（含公司名与机器代号，不进公开仓）
+    为什么默认 demo：现有部署和文档校验和都按 demo 走，默默改成 empty 会让人以为数据被清。
+    """
     db.init_db(conn)
+    db.migrate(conn)      # 新库也要补 family_id / frequency / template_id（SCHEMA 里只有 CREATE TABLE 不补列）
+    fids = families.ensure_families(conn)
+    if preset == "empty":
+        n = families.ensure_generic_templates(conn, fids)
+        say(f"[preset=empty] families={len(fids)} templates={n} machines=0")
+        return 0, 0, None, None, 0
+    if preset not in ("demo", "empty"):
+        return seed_preset_named(conn, fids, preset, preset_dir)
     today = today or dt.date.today()
     dev_id = {}
     with conn:
@@ -297,21 +328,88 @@ def seed(conn, reset=False, today=None):
     return made, skipped, main_start.isoformat(), hist_start.isoformat(), bilingual
 
 
+def seed_preset_named(conn, fids, name, dir_path=None):
+    """从 presets/<name>.json 建机器实例 + 模板 + 药剂（预置包 = 数据，不是代码）。
+
+    为什么公司数据放文件而不是 families.py：公开仓只能带 empty 与 demo，
+    把别人公司的机器代号写在源码里就会随仓外发（规格 §8 硬性要求 1）。
+    """
+    pdata = families.load_preset(name, None)
+    if pdata is None:
+        raise SystemExit("RED|preset-missing|presets/%s.json 不存在（本仓只随包发 empty 与 demo；"
+                         "自备预置包请放到 <工作目录>/presets/ 或用 --preset-dir 指定）" % name)
+    src = os.path.join(dir_path or families._MINE, "presets", name + ".json")
+    items_by_doc = {}
+    co = os.path.join(os.path.dirname(src), name, "co-items.json")
+    if os.path.isfile(co):
+        items_by_doc = json.load(open(co, encoding="utf-8")).get("items", {})
+    elif os.environ.get("PRESET_ITEMS_DIR"):
+        items_by_doc = families.load_doc_items(os.environ["PRESET_ITEMS_DIR"])[0]
+    if pdata.get("items_by_doc"):
+        ntpl = families.seed_templates_from_preset(conn, fids, pdata["items_by_doc"], pdata.get("doc_map"))
+    elif items_by_doc:
+        ntpl = families.seed_templates_from_docx(conn, fids, items_by_doc, pdata.get("doc_map"))
+    else:
+        ntpl = 0
+    nch = families.ensure_chemicals(conn, [tuple(x) for x in pdata.get("chemicals", [])])
+    with conn:
+        for row in pdata.get("machines", []):
+            code, name_zh, name_en, fam_key, _primary = row[0], row[1], row[2], row[3], row[4]
+            fid = fids.get(fam_key)
+            conn.execute(
+                "INSERT INTO equipment (name, code, category, location, is_active, name_en, family_id) "
+                "VALUES (?,?,?,?,1,?,?) ON CONFLICT(code) DO UPDATE SET "
+                "name=excluded.name, name_en=excluded.name_en, family_id=excluded.family_id",
+                (name_zh, code, fam_key, "（预置包，位置待填）", name_en, fid))
+            eq = conn.execute("SELECT id FROM equipment WHERE code=?", (code,)).fetchone()["id"]
+            if fid:
+                conn.execute("INSERT OR IGNORE INTO equipment_family (equipment_id, family_id, is_primary) "
+                             "VALUES (?,?,1)", (eq, fid))
+        for code, fam_key in [tuple(x) for x in pdata.get("secondary_family", [])]:
+            fid = fids.get(fam_key)
+            eq = conn.execute("SELECT id FROM equipment WHERE code=?", (code,)).fetchone()
+            if eq and fid:
+                conn.execute("INSERT OR IGNORE INTO equipment_family (equipment_id, family_id, is_primary) "
+                             "VALUES (?,?,0)", (eq["id"], fid))
+    # 机器建完立刻套模板：新厂拿到自备包应该当天就能填报，而不是还要逐台点"套用模板"
+    applied = 0
+    if pdata.get("apply_templates", 1):
+        import api_flex
+        for row in pdata.get("machines", []):
+            eq = conn.execute("SELECT id FROM equipment WHERE code=?", (row[0],)).fetchone()
+            if eq:
+                applied += api_flex.apply_templates_to(eq["id"], fids.get(row[3]), conn)["items_created"]
+    say(f"[preset={name}] templates+{ntpl} chemicals+{nch} machines={conn.execute('SELECT COUNT(*) FROM equipment').fetchone()[0]} check_items={conn.execute('SELECT COUNT(*) FROM check_items').fetchone()[0]} applied={applied} src={src}")
+    return ntpl, 0, None, None, 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--reset", action="store_true", help="重建示例读数（清空 readings）")
+    ap.add_argument("--preset", default="demo",
+                    help="预置包：empty=零机器+族模板；demo=6 台演示设备（默认）；其它名字=读 presets/<名字>.json 的自备包")
+    ap.add_argument("--preset-dir", default=None, help="自备包的 co-items.json 所在目录")
     a = ap.parse_args()
     conn = db.connect()
-    made, skipped, main_start, hist_start, bilingual = seed(conn, reset=a.reset)
+    made, skipped, main_start, hist_start, bilingual = seed(
+        conn, reset=a.reset, preset=a.preset, preset_dir=a.preset_dir)
+    if a.preset == "empty":
+        say("families=%d item_templates=%d equipment=%d readings=%d  DB=%s" % (
+            conn.execute("SELECT COUNT(*) FROM families").fetchone()[0],
+            conn.execute("SELECT COUNT(*) FROM item_templates").fetchone()[0],
+            conn.execute("SELECT COUNT(*) FROM equipment").fetchone()[0],
+            conn.execute("SELECT COUNT(*) FROM readings").fetchone()[0], db.DB_PATH))
+        conn.close()
+        return
     eq = conn.execute("SELECT COUNT(*) FROM equipment").fetchone()[0]
     ci = conn.execute("SELECT COUNT(*) FROM check_items").fetchone()[0]
     rd = conn.execute("SELECT COUNT(*) FROM readings").fetchone()[0]
     bad = conn.execute("SELECT COUNT(*) FROM readings WHERE is_out_of_range=1").fetchone()[0]
     nulls = conn.execute("SELECT COUNT(*) FROM check_items WHERE input_type='number' "
                          "AND (min_safe IS NULL OR max_safe IS NULL)").fetchone()[0]
-    print(f"equipment={eq} check_items={ci} readings={rd} 越界={bad} 数值项基准缺失={nulls}")
-    print(f"主窗口（近 {DAYS} 天）={main_start} 起；累计量额外造上月同期历史自 {hist_start}")
-    print(f"本次写入/覆盖 {made} 行，跳过已存在 {skipped} 行，DB={db.DB_PATH}")
+    say(f"equipment={eq} check_items={ci} readings={rd} out_of_range={bad} no_baseline={nulls}")
+    say(f"main_window={main_start} (+{DAYS}d); cumulative_backfill_from={hist_start}")
+    say(f"wrote={made} skipped={skipped} DB={db.DB_PATH}")
     conn.close()
 
 

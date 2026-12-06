@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title data-i18n="app.title"></title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header>
+  <h1 data-i18n="app.title"></h1>
+  <span class="muted" id="today"></span>
+  <nav>
+    <a href="/entry" data-i18n="nav.entry">录入</a>
+    <a href="/chart" data-i18n="nav.chart">图表</a>
+    <a href="/dashboard" data-i18n="nav.dashboard">管理</a>
+    <a href="/collect" class="on" data-i18n="nav.collect"></a>
+    <a href="/labels" data-i18n="nav.labels"></a>
+    <a href="/api/export/daily?fmt=html" data-i18n="nav.print"></a>
+    <a href="/api/export/daily?fmt=csv" data-i18n="nav.export"></a>
+  </nav>
+</header>
+<main>
+  <!-- ③ 安全提示进界面：用户点「启动采集」之前就必须看到，比文档写三遍有用（厂方 12-07 要求） -->
+  <div class="card warn-banner" id="safetyBanner">
+    <strong data-i18n="col.safetyTitle"></strong>
+    <div class="muted" style="margin-top:4px" data-i18n="col.safetyBody"></div>
+    <div style="margin-top:4px" data-i18n="col.safetyRo"></div>
+  </div>
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <strong data-i18n="col.title">采集设备档案</strong>
+      <span class="muted" id="colHint"></span>
+    </div>
+    <p class="muted" style="margin:6px 0 0" data-i18n="col.hint"></p>
+    <div class="row" style="margin:8px 0 4px">
+      <span class="muted" id="roleLabel"></span>
+      <button class="sm" id="roleToggle"></button>
+      <button class="sm" id="btnAddDev"></button>
+      <label class="muted"><input type="checkbox" id="showOff"> <span data-i18n="dash.showOff"></span></label>
+      <button class="sm" id="btnRunOnce"></button>
+      <button class="sm" id="btnCfg"></button>
+      <button class="sm" id="btnScan"></button>
+      <button class="sm" id="btnStart"></button>
+      <button class="sm" id="btnStop"></button>
+      <span class="badge" id="colStatus">…</span>
+    </div>
+    <div id="scanBox" style="display:none"></div>
+    <div class="tblwrap"><table><thead><tr>
+      <th data-i18n="col.dev"></th><th data-i18n="col.kind"></th><th data-i18n="col.addr"></th>
+      <th data-i18n="col.unit"></th><th data-i18n="col.model"></th><th data-i18n="col.iface"></th>
+      <th data-i18n="col.pointlist"></th><th data-i18n="col.points"></th><th data-i18n="col.rows"></th>
+      <th data-i18n="col.token"></th><th data-i18n="dash.colState"></th><th></th>
+    </tr></thead><tbody id="devTbl"></tbody></table></div>
+  </div>
+
+  <div class="card" id="ptCard" style="display:none">
+    <div class="row" style="justify-content:space-between">
+      <strong id="ptTitle"></strong><span class="muted" id="ptHint"></span>
+    </div>
+    <div class="row" style="margin:8px 0 4px">
+      <button class="sm" id="btnAddPt"></button>
+      <button class="sm" id="btnClosePt"></button>
+    </div>
+    <div class="tblwrap"><table><thead><tr>
+      <th data-i18n="col.item"></th><th data-i18n="col.name"></th><th data-i18n="col.fc"></th>
+      <th data-i18n="col.reg"></th><th data-i18n="col.count"></th><th data-i18n="col.dtype"></th>
+      <th data-i18n="col.word"></th><th data-i18n="col.scale"></th><th data-i18n="col.offset"></th>
+      <th data-i18n="col.unit2"></th><th data-i18n="col.period"></th><th data-i18n="col.updated"></th>
+      <th data-i18n="col.err"></th><th></th>
+    </tr></thead><tbody id="ptTbl"></tbody></table></div>
+    <p class="muted" style="margin:8px 0 0" data-i18n="col.roNote"></p>
+  </div>
+  <div id="msg"></div>
+</main>
+
+<dialog id="md">
+  <div class="card">
+    <strong id="mdTitle"></strong>
+    <div class="muted" style="margin:4px 0 8px" id="mdHint"></div>
+    <div id="mdBody"></div>
+    <div class="muted" id="mdErr" style="color:#b91c1c;margin-top:6px"></div>
+    <div class="row" style="margin-top:10px">
+      <button class="primary" id="mdSave"></button>
+      <button id="mdCancel"></button>
+    </div>
+  </div>
+</dialog>
+
+<script src="/static/i18n.js"></script>
+<script>
+/* collect.js 依赖的助手在这里就地定义（上一版没定义，页面 console 直接
+   `flash is not defined`，档案表格整个空掉——这类错只有开浏览器才会露出来）。 */
+const $ = s => document.querySelector(s);
+const esc = v => String(v == null ? '' : v).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let role = localStorage.getItem('pi_role') || 'tech';
+function flash(kind, html){ $('#msg').innerHTML = '<div class="result ' + kind + '">' + html + '</div>'; }
+function openMd(title, form){
+  window.MD_HOOK = null;
+  if (role !== 'manager') { flash('bad', esc(t('dash.needManager'))); return; }
+  $('#mdTitle').textContent = title; $('#mdBody').innerHTML = form; $('#mdErr').textContent = '';
+  $('#mdSave').style.display = '';
+  $('#md').showModal();
+}
+function collect(){
+  const o = {};
+  document.querySelectorAll('#mdBody [data-f]').forEach(el => {
+    const k = el.dataset.f, v = el.value;
+    if (v === '') return;
+    o[k] = (el.type === 'number') ? Number(v) : v;
+  });
+  return o;
+}
+$('#mdSave').onclick = async () => {
+  if (!window.MD_HOOK) return;
+  try { await window.MD_HOOK(collect()); $('#md').close(); flash('ok', esc(t('dash.saved'))); }
+  catch (err) { $('#mdErr').textContent = t('dash.saveFail', {msg: err.message}); }
+};
+$('#mdCancel').onclick = () => $('#md').close();
+window.PI_ON_LANG_CHANGE = () => { paintLabels(); paintRole(); loadCollect(); refreshStatus(); };  // paintLabels：JS 设的按钮文案不会被 applyI18n 重画（12-07 实测）；refreshStatus：只重画表格的话状态徽标会留着上一种语言
+</script>
+<script src="/static/collect.js"></script>
+</body>
+</html>

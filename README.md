@@ -1,18 +1,29 @@
 # 厂务设备日常点检记录与图表（self-hosted）
 
 单机 FastAPI + SQLite + 纯 HTML/原生 JS + 本地 Chart.js，**零构建链**。下属在车间用手机填当天读数，
-Thomas 在 `/chart` 看趋势、`/dashboard` 看未填与异常。**判断前移到录入页**：数值填完立刻判定，
+厂方 在 `/chart` 看趋势、`/dashboard` 看未填与异常。**判断前移到录入页**：数值填完立刻判定，
 超范围整行变红并把处置文案常驻显示在行下方。
+
+## 自动采集（RS485 / Modbus / 推送 / Daikin）
+
+> **⚠️ 先读这句再开采集**
+> 本项目的 RS485 / Modbus / Daikin 采集**只经过假设备烟测**（pymodbus 官方从站、模拟 ESP32 推送、
+> 模拟 Daikin HTTP 接口）。它证明协议栈可用，**不证明现场总线可用**：站号冲突、终端电阻、
+> A/B 极性、屏蔽接地、波特率、线长、跨网段都要在厂内实际逐台实测，并与人工抄表同时段对照 ≥5 点。
+> **现场联调完成前，请勿把自动采集用于安全相关判定**（报警停机、联锁、合规记录）。
+> 采集本身**只读**：功能码白名单 0x01/0x02/0x03/0x04，写功能码在数据库层就被拒。
+
+详细字段与选法见 `docs/collectors.md`，装机步骤见 `docs/deploy.md`。
 
 ## 部署形态（每台电脑各自一份，一机一库）
 
-**Thomas 12-04 定案**：「谁家的电脑下载安装，谁家的电脑就有自己的服务器」。
+**厂方 12-04 定案**：「谁家的电脑下载安装，谁家的电脑就有自己的服务器」。
 
 1. **一台电脑一份 exe = 这台电脑自己的服务器 + 自己的数据库**（`data/plant.db` 就在 exe 旁边）。
    这是**设计如此**：各实例各自记账，互不干扰，也不需要中心服务器。
 2. **同一台机器上的其他人**（同事手机、旁边那台电脑）用浏览器访问**这台机器启动横幅上打印的地址**：
    `http://<服务器IP>:<端口>/entry`。横幅里的 IP 是运行时探测出来的本机内网地址，不是写死的。
-3. **各实例之间数据暂不相通**。要做跨机汇总（比如全厂一张表），那是后续功能 F4，等 Thomas 定；
+3. **各实例之间数据暂不相通**。要做跨机汇总（比如全厂一张表），那是后续功能 F4，等 厂方 定；
    当前版本请不要指望"两台电脑装完能看到同一份数据"。
 4. **备份 = 拷那台机器上的 `data/` 文件夹**（含 plant.db / backups / logs），整包拷走即完成搬家。
 5. 端口与地址四级解析（命令行 → 环境变量 → `config.ini` → 默认 `0.0.0.0:8090`），**被占自动顺延**并在横幅与
@@ -22,7 +33,7 @@ Thomas 在 `/chart` 看趋势、`/dashboard` 看未填与异常。**判断前移
 ## 1. 启动（三条命令）
 
 ```bat
-cd /d .
+cd /d <工作目录>
 python seed.py                     :: 建库 + 预置 6 台设备 / 22 检查项 / 近 7 天示例读数
 python -m uvicorn app:app --host 0.0.0.0 --port 8090
 ```
@@ -32,9 +43,9 @@ python -m uvicorn app:app --host 0.0.0.0 --port 8090
 另有 **`/labels`**：6 台设备的 A4 贴纸页（中文名 + 编号 + QR），改一下顶部 base URL 就能重画，浏览器直接打印贴车间。
 QR 内容固定为 `<base>/entry?eq=<设备编号>&date=today`，扫码即落到该机当天表单（`eq` 也接受数字 id；编号打错会给可选清单，不白屏）。
 
-**打成 exe 给别人用**：`bash -c ".venv-build/Scripts/python.exe -m PyInstaller --noconfirm --onefile --name FacilityInspect --add-data <绝对路径>/static;static --distpath dist --workpath build --specpath build run_exe.py"`，产物 `dist/FacilityInspect.exe`（17.2MB）。数据目录解析顺序与兜底见 `paths.py`；发布动作与待办见 `docs/release-checklist.md`（**未发布**）。
+**打成 exe 给别人用**（内部工单）：`bash -c ".venv-build/Scripts/python.exe -m PyInstaller --noconfirm --onefile --name FacilityInspect --add-data <绝对路径>/static;static --distpath dist --workpath build --specpath build run_exe.py"`，产物 `dist/FacilityInspect.exe`（17.2MB）。数据目录解析顺序与兜底见 `paths.py`；发布动作由维护者执行，发布清单不随包分发。
 
-## 1.5 中英双语
+## 1.5 中英双语（内部工单）
 
 - 右上角 `中 / EN` 开关即时切换并记忆；优先级：**URL `?lang=` > `localStorage.pi_lang` > 浏览器语言
   （`navigator.language`，zh 开头→中，否则 EN）> 中文**。
@@ -63,7 +74,7 @@ BASELINE=1 bash scripts\backup.sh   :: 生成 backups\baseline-*.db —— **不
 ```
 > 为什么要 `baseline-` 前缀：12-03 23:02 那次滚动清理把 22:25 的两份基线备份删了（`logs/backup.log` 那行「现存份数=2」）。基线是"出事要回到哪一天"的唯一凭据，不能跟着滚动淘汰。
 
-挂成每天一次（三选一，命令都写在 `scripts/backup.sh` 末尾）：cron 行 `15 23 * * * bash /d/tina-tools/plant-inspect/scripts/backup.sh >> …/logs/backup.log 2>&1`；Windows 用 `schtasks /Create /SC DAILY /ST 23:15 /TN PlantInspectBackup …`（**要管理员**，普通权限会 Access denied）；或让 维护者 建一个 内部工具 routine 班（不需管理员）。
+挂成每天一次（三选一，命令都写在 `scripts/backup.sh` 末尾）：cron 行 `15 23 * * * bash <工作目录>/scripts/backup.sh >> …/logs/backup.log 2>&1`；Windows 用 `schtasks /Create /SC DAILY /ST 23:15 /TN PlantInspectBackup …`（**要管理员**，普通权限会 Access denied）；或让 维护者 建一个 内部工具 routine 班（不需管理员）。
 
 手工拷也行：停服务后整份复制 `data/plant.db`；恢复 = 换回该文件（**别用 `python seed.py --reset` 当恢复**，那是整库重置，会吃掉真实填报）。
 校验：`python -c "import sqlite3;print(sqlite3.connect('data/plant.db').execute('PRAGMA integrity_check').fetchone())"` → `('ok',)`。
@@ -71,7 +82,7 @@ BASELINE=1 bash scripts\backup.sh   :: 生成 backups\baseline-*.db —— **不
 ## 3. 局域网（车间手机）访问
 
 默认已改绑 `0.0.0.0`（手机要连进来，绑 127.0.0.1 就永远连不上）。
-**若只想本机用**，启动时传 `-Bind 127.0.0.1` / `--host 127.0.0.1`，并在 Windows 防火墙放行 8090（这条待 Thomas 点头，见 §6）。
+**若只想本机用**，启动时传 `-Bind 127.0.0.1` / `--host 127.0.0.1`，并在 Windows 防火墙放行 8090（这条待 厂方 点头，见 §6）。
 走现有 caddy 反代也可以（**本工程不改 caddy**）：
 
 ```
@@ -114,7 +125,7 @@ handle /plant/* { reverse_proxy 127.0.0.1:8090 }
 - **日期**：一律 `YYYY-MM-DD` 文本，取本机日期（本机 `datetime.now()` 即 KL +08）。填报日期与"今日"以服务器时钟为准。
 
 
-### 5.1 越界告警只读接口
+### 5.1 越界告警只读接口（F3，内部工单）
 
 ```
 GET /api/alerts?since=2026-12-03T14:00:00Z     # since 必填、必须带时区（Z 或 +08:00）
@@ -123,7 +134,7 @@ GET /api/alerts?since=2026-12-03T14:00:00Z     # since 必填、必须带时区�
 `equipment_code / equipment_name / check_item / reading / unit / baseline_min / baseline_max / recorded_by / reading_date / reading_time / note / action / dedup_key`。
 
 - **判定口径只有一处**：`logic.judge()` 读当前基准写 `readings.is_out_of_range`；alerts 只按这个列过滤，**不再判一遍**。
-- **去重放在调用侧**（不在 app 内建表、不自建 SMTP/机器人——外部通道都要新 key 或花钱，Thomas 未批）：
+- **去重放在调用侧**（不在 app 内建表、不自建 SMTP/机器人——外部通道都要新 key 或花钱，厂方 未批）：
   内部工具 侧建 `alerts_sent(dedup_key TEXT PRIMARY KEY)`，轮询后逐条 `INSERT OR IGNORE`，插进去的才推送；**5 分钟轮一次**即可（`dedup_key = 设备编号|检查项id|日期`，同项同日只告一次）。
 - **改基准不会把旧读数当新告警重推**：`recalc_out_of_range` 用 `COALESCE(updated_at, created_at)` 保留原时间，所以调阈值只是把历史标记改对，不产生新事件。
 - 示例（外部班侧一次性建表）：`CREATE TABLE IF NOT EXISTS alerts_sent(dedup_key TEXT PRIMARY KEY, first_seen TEXT);`
@@ -131,22 +142,22 @@ GET /api/alerts?since=2026-12-03T14:00:00Z     # since 必填、必须带时区�
 ## 6. 待定项（15 分钟内 维护者 未回，按最合理假设先做的）
 
 1. **所有 `min_safe/max_safe` 是规格 §2 给的占位值**，上线前必须由厂务逐条确认（尤其空压机 35–40 bar）。
-2. **规格 §5 第 7 条要 2 张截图，工单正文写「7 张手机端截图」** → 按多的做，交了 7 张。
+2. **规格 §5 第 7 条要 2 张截图，工单正文写「7 张手机端截图」** → 按多的做，交了 7 张（见 `内部工单.md` 证据）。
 3. **累计量额外造了上月同期历史**（`readings` 共 258 行 = 近 7 天 154 行 + 4 个累计项自 11-01 起的 104 行）。规格只要求 ≥150 行；不多造就没法演示"当月 vs 上月同期"的百分比。
 4. `is_out_of_range` 存的是**按当前基准重算后的值**，与"当时填报用的基准"可能不同（改基准后历史标记会跟着翻）。若要留"当时判定"，需加列，规格未定。
 5. 填报人只有 `tech_a/tech_b` 两个假名，下拉框写死在 `static/entry.html`（约 :120 的 `#recBy`）。真人名单需加一张人员表，规格未定。
 6. select 型检查项在 `/chart` **不画折线**，改为状态记录表（折线对文本无意义），规格只说"每个数值型检查项一张折线图"。
 7. 备注折叠、单位显示格式、异常红点半径 6px 等细节按移动端可读性自定。
 8. **管理者改基准现在只靠请求头 `X-Role: manager`** —— 同网段任何设备都能伪造这个头，正式认证（会话/令牌）做完之前这是**已知弱点**，不是遗漏。位置：`app.py:73-79`。
-9. **开机自启与防火墙放行待 Thomas 点头**：我没有自建计划任务、没有改防火墙规则、没有改 caddy。要常驻需要三选一并由你批准：计划任务 / Windows 服务 / caddy 反代 + 8090 放行。
-10. **`reading_date` 取服务器本地日期是有意为之**：车间与 Thomas 同在 UTC+8，"今天"就是本地那天，改成 UTC 反而会把 08:00 前的填报算到前一天。若以后有跨时区设备，由前端显式传 `reading_date`（`POST /api/readings/batch` 已支持该字段，`app.py` 的 `BatchIn.reading_date`）。
+9. **开机自启与防火墙放行待 厂方 点头**：我没有自建计划任务、没有改防火墙规则、没有改 caddy。要常驻需要三选一并由你批准：计划任务 / Windows 服务 / caddy 反代 + 8090 放行。
+10. **`reading_date` 取服务器本地日期是有意为之**（内部工单 复核时确认）：车间与 厂方 同在 UTC+8，"今天"就是本地那天，改成 UTC 反而会把 08:00 前的填报算到前一天。若以后有跨时区设备，由前端显式传 `reading_date`（`POST /api/readings/batch` 已支持该字段，`app.py` 的 `BatchIn.reading_date`）。
 
 11. **`?eq=` 的 `date` 只认 `today`**：录入页固定填报"今天"，要支持补交历史日期得让 `GET /api/equipment/{id}/items` 接受 `date` 参数（目前只回今天）。规格未要求，先不做，链接里给别的 date 会明确提示而不是静默按今天填。
 12. **贴纸默认 base URL**：`/labels` 默认取当前 origin；从本机打开时回落到 `http://<服务器IP>:8090`（维护者 12-03 实测的车间可达地址）。若以后走域名/反代，打印前改那一格即可，不改代码。
 
-## 6.5 离线暂存与自动补交
+## 6.5 离线暂存与自动补交（F2，内部工单）
 
-**结论只到 Android**：车间手机确认只有 Android（Thomas 12-04），所以这条按 Android Chrome 实测；
+**结论只到 Android**：车间手机确认只有 Android（厂方 12-04），所以这条按 Android Chrome 实测；
 **iOS 不保证** —— Safari 的 Service Worker 需要 App Bound Domains 或打包 entitlement，普通网页做不到
 （依据 BCD/MDN 里 `mirror` 即 Safari 11.1 起那条事实；我们没用 SW，也不依赖它）。
 
@@ -165,8 +176,8 @@ GET /api/alerts?since=2026-12-03T14:00:00Z     # since 必填、必须带时区�
 | 文件 | 什么时候看 |
 |---|---|
 | `CHANGELOG.md` | 每次改动**先加一行**（日期 / 改了什么 / 为什么 / 谁改的），再 `git commit` |
-| `docs/decisions.md` | 想知道「为什么用 SQLite / 为什么记读数 / 基准范围哪来的」——11 条决定与代价都在这里 |
-| `docs/test-checklist.md` | 改完照它跑一遍（局域网 11 项、外网 9 项、备份 5 项、回归哨兵 4 项） |
+| `docs/deploy.md` | 装机 5 步、数据在哪、怎么搬机器、端口被占怎么办 |
+| `docs/collectors.md` | 采集怎么配：RS485/Modbus 站号与寄存器、设备推送、Daikin 接口、只读铁律 |
 | `docs/deploy.md` | 外网访问（Cloudflare Named Tunnel + Access）的操作与排障手册（B 段做完补） |
 | `scripts/backup.sh` | 备份与保留策略、恢复步骤、定时任务三种挂法 |
 
@@ -181,3 +192,33 @@ GET /api/alerts?since=2026-12-03T14:00:00Z     # since 必填、必须带时区�
 - **exe 与本机开发环境版本不同**：exe 用 uv 自带 CPython 3.14.7 + fastapi 0.165.1 + uvicorn 0.55.0 打包；本机常驻服务跑 3.14.4 + 0.139.0 + 0.46.0（`requirements.txt` 记的是**本机**这套）。接口行为我按 Done-When 全量实测过，但两版本并存这件事不假装一致。
 - **PyInstaller onefile 运行时会把自身解包到系统临时目录**（几十 MB、退出即删）。本机 C 盘只剩 3.4G，所以我测试时把 `TMPDIR/TEMP/TMP` 指到 D 盘；别人机器上若 C 盘紧张，可用 `PLANT_DATA_DIR` 与自定义 temp 缓解。
 - 主数据"删除"一律软停用（`is_active=0`），界面上没有真删按钮——历史读数不能断链。
+
+## 通用化配置（不同公司、不同机器）
+
+机器与检查项**全部是数据**，代码里没有按机器代号写死的判断。管理页底部「通用化配置」卡片可做：
+
+| 能改什么 | 怎么改 | 落库位置 |
+|---|---|---|
+| 设备族（名称、编号前缀、序号位数） | 新增族 / 改族；批量新增机器按 `前缀+序号+位数` 自动编号 | `families` |
+| 每族检查项模板（名称、单位、范围、类型、频次、处置文案） | 模板表逐条增改；新机器「套模板」即生成检查项 | `item_templates` |
+| 复核人签核 | 每族三挡：不需要 / 可填 / 必须（必须时未签直接提交会被服务端 422 拦下） | `families.checked_by_mode` + `entry_signoffs` |
+| 频次 | 每项可设 daily / per_shift / weekly / monthly / yearly；网格视图按频次自动换列 | `check_items.frequency` |
+| 药剂清单 | 增、停用；模板项 options 写 `@chemicals` 就自动变成药剂下拉 | `chemicals` |
+| 批量改范围 | 选族 + 项名，一次改完该族所有机器的同名项，并即时重算越界 | `check_items` |
+
+### 预置包
+
+```
+python seed.py --preset empty      # 新公司：7 个族 + 通用模板，零机器（范围留空，等厂务填）
+python seed.py --preset demo       # 演示：6 台设备 + 22 项 + 近 7 天示例读数（默认）
+python seed.py --preset <名字>     # 自备包：读 <工作目录>/presets/<名字>.json
+```
+
+首次启动（空库）灌哪一套由 `config.ini` 决定，默认 demo：
+
+```ini
+[app]
+preset = empty
+```
+
+自备包数据文件里含具体公司的机器代号与清单，**不进公开仓**；公开包只带 empty 与 demo 两种口径。

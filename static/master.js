@@ -1,4 +1,4 @@
-/* 内部工单 需求 C + 内部工单 —— 机器资料自编辑（挂在 /dashboard）
+/* 内部工单 需求 C + 机器资料自编辑（挂在 /dashboard）
  * 写操作全部带 X-Role，服务端 auth.require_manager 是唯一闸；
  * 「删除」一律是软停用（is_active=0），历史读数不断链。
  * 文案全部走 i18n 字典（t()），本文件不许出现硬编中文。
@@ -46,6 +46,7 @@ function itemForm(it) {
     fld('sort_order', t('dash.fSort'), (it.sort_order == null ? 0 : it.sort_order), 'number') + '</div>';
 }
 function openMd(title, form) {
+  window.MD_HOOK = null;          // 主数据自己的表单：清掉 flex 注入的钩子
   if (role !== 'manager') { flash('bad', esc(t('dash.needManager'))); return; }
   $('#mdTitle').textContent = title; $('#mdBody').innerHTML = form; $('#mdErr').textContent = '';
   $('#md').showModal();
@@ -116,6 +117,12 @@ async function flip(kind, id, turningOff) {
 }
 function bindMasterButtons() {
   $('#mdSave').onclick = async () => {
+    if (window.MD_HOOK) {                     // 内部工单：flex.js 借用同一个弹框
+      const vals = collect();
+      try { await window.MD_HOOK(vals); $('#md').close(); flash('ok', esc(t('dash.saved'))); }
+      catch (err) { $('#mdErr').textContent = t('dash.saveFail', { msg: err.message }); }
+      return;
+    }
     if (!mdEditing) return;
     const body = collect();
     try {

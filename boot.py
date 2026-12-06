@@ -39,7 +39,21 @@ def startup():
     seeded = False
     if conn.execute("SELECT COUNT(*) FROM equipment").fetchone()[0] == 0:
         import seed
-        seed.seed(conn)               # 双击 exe 就能有东西看；已有数据一律不动
+        # 内部工单：新公司首次启动应该拿到"零机器 + 族模板"，而不是别人的 6 台演示机。
+        # 默认仍是 demo（双击 exe 就有东西看，现有文档与校验和按它写），
+        # 要空库就在 config.ini 写 [app] preset = empty。已有数据一律不动。
+        import configparser
+        import netconfig
+        _cp = configparser.ConfigParser()
+        try:
+            import os as _os
+            _cp.read(_os.path.join(netconfig.base_dir(), netconfig.CFG_NAME), encoding="utf-8")
+        except Exception:
+            pass
+        preset = (_cp.get("app", "preset", fallback="demo") or "demo").strip().lower()
+        if preset not in ("demo", "empty"):
+            preset = "demo"
+        seed.seed(conn, preset=preset)
         seeded = True
     conn.close()
     for line in paths.startup_lines(db.DATA_DIR, db.DATA_REASON, created, seeded, db.DB_PATH):

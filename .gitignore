@@ -21,7 +21,9 @@ build/
 .venv-build/
 *.spec
 # 发布资产走 GitHub Release，不进 git 对象（17MB）
-release/*.zip
+release/*
+release/**/*.zip
+release/**/SHA256SUMS.txt
 config.ini
 
 .published-manifest.txt

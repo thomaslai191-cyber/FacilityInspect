@@ -3,7 +3,7 @@
 要动哪里：
   · 加/改接口 ..................... 本文件路由区（:70 起）
   · 换真认证 ..................... require_manager()（:47）——现在只认 X-Role: manager 头，
-                                   Thomas 明确「先简单角色区分」，上线前必须换成会话凭据（cookie/session）校验
+                                   厂方 明确「先简单角色区分」，上线前必须换成会话凭据（cookie/session）校验
   · 改判定与同期算法 .............. logic.py（不在这里）
   · 改基准与预置数据 .............. seed.py
 """
@@ -21,6 +21,10 @@ import logic
 from api_alerts import router as alerts_router
 from api_master import router as master_router
 from api_views import router as views_router
+from api_export import router as export_router
+from api_collect import router as collect_router
+import api_flex
+from api_flex import router as flex_router
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(BASE_DIR, "static")
@@ -29,6 +33,9 @@ app = FastAPI(title="厂务设备日常点检", version="1.0.0")
 app.include_router(alerts_router)   # F3 越界告警只读接口在 api_alerts.py
 app.include_router(master_router)   # 需求 C 主数据自编辑在 api_master.py
 app.include_router(views_router)    # 看板/月度/填报人在 api_views.py（双语字段）
+app.include_router(flex_router)     # 内部工单 族/模板/批量编号/药剂在 api_flex.py
+app.include_router(export_router)   # 内部工单 每日点检表导出（只读）
+app.include_router(collect_router)  # 内部工单 采集档案 / 推送 / 自动序列
 
 _boot.startup()          # 建表 / 幂等迁移 / 建目录 / 首启灌示例 / 打印数据落位（见 boot.py）
 
@@ -48,7 +55,7 @@ def _iso(d):
 # ---- 静态页 ----------------------------------------------------------------
 
 PAGES = {"/": "entry.html", "/entry": "entry.html", "/chart": "chart.html", "/dashboard": "dashboard.html",
-         "/labels": "labels.html"}
+         "/labels": "labels.html", "/collect": "collect.html"}
 
 
 def page(request: Request):
@@ -71,7 +78,9 @@ def static_files(sub: str):
         raise HTTPException(404, "not found")
     media = "text/css; charset=utf-8" if p.endswith(".css") else (
         "application/javascript; charset=utf-8" if p.endswith(".js") else "text/html; charset=utf-8")
-    return FileResponse(p, media_type=media)
+    # no-cache：现场手机不会主动清缓存，改了 JS 却还跑旧版会让人以为功能没生效（12-06 实测撞到）。
+    # 注意不是 no-store：浏览器仍可带 ETag 回来问 304，省流量但不吃过期副本。
+    return FileResponse(p, media_type=media, headers={"Cache-Control": "no-cache"})
 
 
 # ---- 认证占位 -----------------------------------------------------------
@@ -97,6 +106,7 @@ class BatchIn(BaseModel):
     equipment_id: int
     reading_date: str | None = None
     recorded_by: str | None = None
+    checked_by: str | None = None      # ⑤ 复核人：族 mode 决定要不要（FLEX）
     readings: list[ReadingIn]
 
 
@@ -218,10 +228,17 @@ def api_batch(body: BatchIn):
     if not c.execute("SELECT 1 FROM equipment WHERE id=?", (body.equipment_id,)).fetchone():
         c.close()
         raise HTTPException(404, "设备不存在")
+    # ⑤ 复核人：先校验并写签核，再写读数。
+    # 为什么无条件调用：required 的族若只在"请求带了 checked_by"时才检查，
+    # 直接打 API 的调用（旧版页面、Power Apps、离线重放）就能绕过签核。
+    # 为什么放在 batch_upsert 之前：签核被拒时不该留下半截读数。
+    api_flex.set_signoff(c, body.equipment_id, body.reading_date or _today(),
+                         body.recorded_by, body.checked_by)
     result = logic.batch_upsert(c, body.equipment_id,
                                 [r.model_dump() for r in body.readings],
                                 reading_date=body.reading_date or _today(),
                                 recorded_by=body.recorded_by)
+    c.commit()
     c.close()
     return result
 

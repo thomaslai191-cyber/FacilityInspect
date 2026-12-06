@@ -36,7 +36,7 @@ def _norm_since(raw: str) -> str:
 def api_alerts(request: Request, since: str = Query(..., description="ISO8601 带时区，例 2026-12-03T14:00:00Z"),
                lang: str | None = Query(None)):
     L = I.lang_of(request, lang)
-    """F3：只读「新产生的越界事件」，给外部班轮询用。
+    """F3（内部工单）：只读「新产生的越界事件」，给外部班轮询用。
 
     口径（唯一，别处不再判）：
       · 越界与否一律读 `readings.is_out_of_range`，该值由 logic.judge() 按当前基准写入；

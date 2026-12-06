@@ -1,4 +1,4 @@
-/* 内部工单 — 移动端优先样式（车间手机填报）
+/* 移动端优先样式（车间手机填报）
    触控目标 ≥44px；超范围整行红底 + 处置提示常驻（不弹 toast） */
 :root{
   --ok:#15803d; --ok-bg:#f0fdf4; --bad:#dc2626; --bad-bg:#fef2f2;
@@ -80,3 +80,17 @@ button.lang.on{background:#1d4ed8;border-color:#1d4ed8;color:#fff;font-weight:70
 .copybtn{margin-left:8px;border-color:#b91c1c;color:#b91c1c;background:#fff}
 .item.out .name{font-weight:700}
 @media (max-width:420px){ #langSwitch{margin-left:0;width:100%;justify-content:flex-end} }
+
+table.grid{border-collapse:separate;border-spacing:0;font-size:12px;width:max-content}
+table.grid th,table.grid td{border:1px solid #2b3a52;padding:3px 0;min-width:42px;text-align:center;white-space:nowrap;box-sizing:border-box}
+table.grid th{color:#9fb0c8;font-weight:500}
+table.grid td.out{background:#3b1220;color:#ffb4b4}
+
+/* 内部工单：族表 7 列在 375px 手机上会被挤成竖排（12-06 实测截图可见）。
+   管理页主要由厂务在电脑上用，这里只保证手机上能横向看，不做重排。 */
+#flex .tblwrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+#flex .tblwrap table{min-width:640px}
+
+.warn-banner{border-left:4px solid #d97706;background:#fff7ed;color:#3f2a06}
+.warn-banner strong{color:#8a5200}
+.warn-banner .muted{color:#6b4a15}

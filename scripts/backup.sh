@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/backup.sh —— 厂务点检 app 数据库备份
+# scripts/backup.sh —— 厂务点检 app 数据库备份（内部工单）
 #
 # 干什么：把 data/plant.db 按时间戳复制到 backups/，滚动备份只保留最近 KEEP 份（默认 30）。
 #          BASELINE=1 时生成 baseline-*.db，**永不被 KEEP 清理**（出事后要回到哪一天的凭据）。
@@ -59,12 +59,12 @@ echo "$NOW | backup=$OUT | 滚动份数=$(ls -1 "$BK"/plant-*.db 2>/dev/null | w
 #
 # (1) cron / Git-Bash（若这台机装了 cron）：
 #     crontab -e  加一行（每天 23:15 跑，日志进 logs/backup.log）：
-#       15 23 * * * bash /d/tina-tools/plant-inspect/scripts/backup.sh >> /d/tina-tools/plant-inspect/logs/backup.log 2>&1
+#       15 23 * * * bash <工作目录>/scripts/backup.sh >> <工作目录>/logs/backup.log 2>&1
 #     查是否装上：crontab -l
 #
 # (2) Windows 任务计划（这台机的主路；需管理员命令提示符，普通权限会 Access denied）：
 #     schtasks /Create /SC DAILY /ST 23:15 /TN PlantInspectBackup ^
-#       /TR "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \"bash D:\\tina-tools\\plant-inspect\\scripts\\backup.sh\"" /F
+#       /TR "powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \"bash <工作目录>\\scripts\\backup.sh\"" /F
 #     查：schtasks /Query /TN PlantInspectBackup /V /FO LIST
 #     立刻试跑一次：schtasks /Run /TN PlantInspectBackup
 #     删：schtasks /Delete /TN PlantInspectBackup /F
