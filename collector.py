@@ -200,9 +200,32 @@ def read_daikin_local(cfg, timeout_ms):
 
 
 # ── 写时序（唯一入口；人工表 readings 绝不从这里碰）────────────────────────
+_DEV_TARGET_CACHE: dict = {}
+
+
+def _dev_target(conn, device_id):
+    """R5：自动读数要能一眼看出是谁报的 —— 取 device_connect 的 host 与 unit_id。
+
+    缓存按 device_id，档案改动后重启即刷新（轮询每秒几百行，逐行查库不值得）。
+    """
+    if device_id is None:
+        return (None, None)
+    if device_id not in _DEV_TARGET_CACHE:
+        r = conn.execute("SELECT host, unit_id FROM device_connect WHERE id=?", (device_id,)).fetchone()
+        _DEV_TARGET_CACHE[device_id] = ((r["host"] if r else None), (r["unit_id"] if r else None))
+    return _DEV_TARGET_CACHE[device_id]
+
+
 def store_auto(conn, equipment_id, check_item_id, item_template_id, device_id, point_id,
-               value_number, value_text, source, ts=None, raw=None, quality="ok"):
-    """插入自动值。同 (设备, 项, 秒) 重复 → 视为重放，静默丢弃（唯一索引拦）。"""
+               value_number, value_text, source, ts=None, raw=None, quality="ok",
+               host_ip=None, unit_id=None):
+    """插入自动值。同 (设备, 项, 秒) 重复 → 视为重放，静默丢弃（唯一索引拦）。
+
+    `host_ip` / `unit_id` 是 R5 的冗余列：不 join 也能看懂这行是哪台机哪个站号报的。
+    没显式传就从档案取；**真实 IP 只进现役库，导出与公开仓一律走占位**（边界见 docs/collectors.md）。
+    """
+    if host_ip is None and unit_id is None and device_id is not None:
+        host_ip, unit_id = _dev_target(conn, device_id)
     ts = ts or utc_ts()
     item = None
     if value_number is not None or value_text is not None:
@@ -216,10 +239,10 @@ def store_auto(conn, equipment_id, check_item_id, item_template_id, device_id, p
     try:
         conn.execute(
             "INSERT INTO auto_readings (equipment_id, check_item_id, item_template_id, device_id,"
-            " device_point_id, ts, value_number, value_text, is_out_of_range, quality, source, raw_value)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            " device_point_id, ts, value_number, value_text, is_out_of_range, quality, source, raw_value,"
+            " host_ip, unit_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (equipment_id, check_item_id, item_template_id, device_id, point_id, ts,
-             value_number, value_text, out, quality, source, raw))
+             value_number, value_text, out, quality, source, raw, host_ip, unit_id))
         conn.commit()
         return True
     except sqlite3.IntegrityError:
@@ -254,7 +277,11 @@ def poll_once(conn, verbose=True):
             continue
         lk = bus_lock(d)
         prefix = SOURCE_PREFIX.get(d["conn_kind"], "auto:" + d["conn_kind"])
-        src = "%s:%s" % (prefix, d.get("host") or d.get("serial_port") or d["id"])
+        # R5②：来源串带"目标"而不是只带连接方式 —— 一台机多个站号时，
+        # 只有 host 分不清是哪一路（10.0.0.9 上可能挂 3 个站号），所以补 :u<站号>。
+        tgt = d.get("host") or d.get("serial_port") or ("dev%s" % d["id"])
+        src = "%s:%s%s" % (prefix, tgt,
+                           (":u%d" % int(d["unit_id"])) if d.get("unit_id") not in (None, "") else "")
         if d["conn_kind"] == "daikin_local":
             with lk:
                 try:

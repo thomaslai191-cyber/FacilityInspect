@@ -103,7 +103,8 @@ CREATE TABLE IF NOT EXISTS chemicals (
 -- 只读铁律在库层就拦住：fc 只许 1/2/3/4，写功能码（5/6/15/16）插都插不进去。
 CREATE TABLE IF NOT EXISTS device_connect (
   id INTEGER PRIMARY KEY,
-  equipment_id INTEGER NOT NULL UNIQUE REFERENCES equipment(id),
+  equipment_id INTEGER NOT NULL REFERENCES equipment(id),   -- R3：一台机允许多个站号，
+                                                            -- 唯一性交给下面的 ux_dc_target
   conn_kind TEXT NOT NULL CHECK (conn_kind IN
       ('none','modbus_tcp','modbus_rtu_over_tcp','rtu_serial','esp32_push','daikin_local')),
   host TEXT, port INTEGER,
@@ -127,6 +128,11 @@ CREATE TABLE IF NOT EXISTS device_connect (
 );
 CREATE INDEX IF NOT EXISTS ix_dc_enabled ON device_connect(enabled, conn_kind);
 CREATE INDEX IF NOT EXISTS ix_dc_bus     ON device_connect(rs485_bus_key, enabled);
+-- 唯一性必须用表达式索引 + COALESCE：SQLite 里 NULL 彼此不相等，
+-- 裸写 UNIQUE(equipment_id,conn_kind,host,port,unit_id) 时 conn_kind='none'
+-- （host/port/unit_id 全 NULL）可以无限重复插，唯一性形同虚设（12-07 副本实测拦住）。
+CREATE UNIQUE INDEX IF NOT EXISTS ux_dc_target ON device_connect(
+  equipment_id, conn_kind, COALESCE(host,''), COALESCE(port,-1), COALESCE(unit_id,0));
 CREATE TABLE IF NOT EXISTS device_point (
   id INTEGER PRIMARY KEY,
   device_id INTEGER NOT NULL REFERENCES device_connect(id),
@@ -163,7 +169,8 @@ CREATE TABLE IF NOT EXISTS auto_readings (
   is_out_of_range INTEGER NOT NULL DEFAULT 0,
   quality TEXT NOT NULL DEFAULT 'ok'
       CHECK (quality IN ('ok','timeout','crc','decode','stale','offline')),
-  source TEXT NOT NULL, raw_value TEXT
+  source TEXT NOT NULL, raw_value TEXT,
+  host_ip TEXT, unit_id INTEGER      -- R5 冗余列：写入时从 device_connect 带过来
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_auto_pt ON auto_readings(equipment_id, check_item_id, ts);
 CREATE INDEX IF NOT EXISTS ix_auto_tpl_ts    ON auto_readings(equipment_id, item_template_id, ts);
@@ -251,6 +258,81 @@ NEW_COLUMNS = [
 ]
 
 
+def _dc_needs_rebuild(conn: sqlite3.Connection) -> bool:
+    """旧形状 = device_connect 里还带列级 UNIQUE。新库（SCHEMA 已改）不会命中。"""
+    row = conn.execute("select sql from sqlite_master where type='table' and name='device_connect'").fetchone()
+    if not row or not row[0]:
+        return False          # 表还不存在：executescript 会按新 DDL 建，无需重建
+    return "equipment_id INTEGER NOT NULL UNIQUE" in " ".join(row[0].split())
+
+
+def _backup_first(prefix: str):
+    """用 SQLite backup API，不用文件复制：服务在跑时 copy 可能拷到半写状态。"""
+    try:
+        root = os.path.dirname(os.path.abspath(DB_PATH))
+        bdir = os.path.join(os.path.dirname(root), "backups")
+        os.makedirs(bdir, exist_ok=True)
+        bkp = os.path.join(bdir, "pre-migrate-%s-%s.db" % (prefix, _utc_iso().replace(":", "").replace("-", "")))
+        src = sqlite3.connect(DB_PATH)
+        dst = sqlite3.connect(bkp)
+        with dst:
+            src.backup(dst)
+        src.close()
+        dst.close()
+        return bkp
+    except Exception:
+        return None
+
+
+def _rebuild_device_connect(conn: sqlite3.Connection) -> str:
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(device_connect)")]
+    # 只拦"迁移新增的"外键违规：SQLite 默认不强制外键，客户老库里可能有孤儿行，
+    # 一律拦会让那种库开机就抛错、永远升不了级（12-07 用造脏数据副本实测）
+    pre_fk = len(conn.execute("PRAGMA foreign_key_check").fetchall())
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.execute(
+        """CREATE TABLE device_connect_new (
+  id INTEGER PRIMARY KEY,
+  equipment_id INTEGER NOT NULL REFERENCES equipment(id),
+  conn_kind TEXT NOT NULL CHECK (conn_kind IN
+      ('none','modbus_tcp','modbus_rtu_over_tcp','rtu_serial','esp32_push','daikin_local')),
+  host TEXT, port INTEGER,
+  serial_port TEXT,
+  baudrate INTEGER NOT NULL DEFAULT 9600,
+  parity TEXT NOT NULL DEFAULT 'E' CHECK (parity IN ('N','E','O')),
+  stopbits INTEGER NOT NULL DEFAULT 1,
+  unit_id INTEGER CHECK (unit_id BETWEEN 1 AND 247),
+  rs485_bus_key TEXT,
+  timeout_ms INTEGER NOT NULL DEFAULT 1500,
+  poll_seconds INTEGER NOT NULL DEFAULT 300,
+  controller_model TEXT,
+  iface TEXT CHECK (iface IS NULL OR iface IN ('RS485','Ethernet','WiFi','none','')),
+  pointlist_available TEXT CHECK (pointlist_available IS NULL OR pointlist_available IN ('yes','no','unknown')),
+  notes TEXT,
+  token_hash TEXT, token_salt TEXT, token_hint TEXT,
+  token_created_at TEXT, token_revoked_at TEXT,
+  rate_limit_per_minute INTEGER NOT NULL DEFAULT 60,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL, updated_at TEXT
+)""")
+    conn.execute("INSERT INTO device_connect_new (%s) SELECT %s FROM device_connect"
+                 % (",".join(cols), ",".join(cols)))
+    conn.execute("DROP TABLE device_connect")
+    conn.execute("ALTER TABLE device_connect_new RENAME TO device_connect")
+    # **DROP TABLE 会连带删掉原表所有索引**，而 executescript(SCHEMA) 在本函数之前就跑完了，
+    # 不会补回来 —— 开机自愈实测到索引变成空列表（12-07），采集器按 enabled/conn_kind
+    # 与 rs485_bus_key 的查询会退回全表扫。重建表必须把索引一起重建。
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_dc_target ON device_connect("
+                 "equipment_id, conn_kind, COALESCE(host,''), COALESCE(port,-1), COALESCE(unit_id,0))")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_dc_enabled ON device_connect(enabled, conn_kind)")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_dc_bus ON device_connect(rs485_bus_key, enabled)")
+    if len(conn.execute("PRAGMA foreign_key_check").fetchall()) > pre_fk:
+        raise RuntimeError("device_connect 重建新增了外键违规")
+    conn.commit()
+    return "device_connect 重建（多站号）"
+
+
+
 def migrate(conn: sqlite3.Connection) -> list:
     """幂等迁移：补 is_active（软停用）与双语列（内部工单）。
 
@@ -281,6 +363,24 @@ def migrate(conn: sqlite3.Connection) -> list:
         if not has_column(conn, "device_point", col):
             conn.execute("ALTER TABLE device_point ADD COLUMN " + col + " " + typ)
             added.append("device_point." + col)
+    # ── 内部工单 R3：一台机允许多个 Modbus 站号 ──────────────────────
+    # 旧库的 device_connect 有 `equipment_id … UNIQUE`（一台机只能一行 ⇒ "记录只有一个"）。
+    # SQLite 没有 ALTER … DROP CONSTRAINT，列级 UNIQUE 的实现体是 sqlite_autoindex_…，
+    # 只能按官方流程重建表。两条硬规矩：
+    #  · **备份先行**：备份失败就不动结构（沿用 prune 的口径）；
+    #  · **id 原值复制**：device_point.device_id 与 auto_readings.device_id 引用它，
+    #    重新编号会把点位静默指到别的机器 —— 这种错不会报错，只会一直错到底。
+    if _dc_needs_rebuild(conn):
+        bkp = _backup_first("r3")
+        if bkp:
+            added.append(_rebuild_device_connect(conn) + "（备份 " + os.path.basename(bkp) + "）")
+        else:
+            added.append("device_connect 重建被跳过（备份失败，结构不动）")
+    # R5：自动读数加冗余列，不 join 也能看懂这行是哪台机哪个站号报的
+    for col, typ in (("host_ip", "TEXT"), ("unit_id", "INTEGER")):
+        if not has_column(conn, "auto_readings", col):
+            conn.execute("ALTER TABLE auto_readings ADD COLUMN " + col + " " + typ)
+            added.append("auto_readings." + col)
     # collect_config 是单行表：建表后必须插出那一行，否则读不到默认值（12-07 副本库实测撞到）
     if not conn.execute("SELECT 1 FROM collect_config WHERE id=1").fetchone():
         conn.execute("INSERT INTO collect_config (id, updated_at) VALUES (1, ?)", (_utc_iso(),))

@@ -22,6 +22,16 @@
   </nav>
 </header>
 <main>
+  <!-- R7（内部工单）：填报人在页面最顶部，不选名字不许提交。
+       为什么允许现场自助加人：名单永远滞后，缺一个名字就等于那一班没人能签自己，
+       宁可让他补一个，也别逼他签别人的名字。 -->
+  <div class="card row" style="justify-content:flex-start;gap:10px;flex-wrap:wrap">
+    <label class="muted" for="recBy" data-i18n="entry.recorder">填报人</label>
+    <select id="recBy" style="max-width:220px"></select>
+    <button class="sm" id="btnNewStaff" data-i18n="entry.newStaff">＋ 新名字</button>
+    <span class="muted" id="staffHint" data-i18n="entry.needStaff"></span>
+  </div>
+
   <div class="card">
     <div class="row" style="justify-content:space-between">
       <strong data-i18n="entry.pickDevice">1. 选设备</strong><span class="muted" id="who"></span>
@@ -34,15 +44,7 @@
       <strong data-i18n="entry.formTitle">2. 填报当天读数</strong>
       <span class="muted"><span data-i18n="entry.judgeHint">判定即时：</span><span style="color:var(--ok)" data-i18n="entry.inRangeWord">绿=范围内</span> / <span style="color:var(--bad)" data-i18n="entry.outRangeWord">红=超范围</span></span>
     </div>
-    <div class="row" style="margin:8px 0">
-      <label class="muted" for="recBy" data-i18n="entry.recorder">填报人</label>
-      <select id="recBy" style="max-width:220px"></select>
-      <!-- ⑤ 复核人：显示与否由该机器所属族的 checked_by_mode 决定（off/optional/required） -->
-      <span id="chkWrap" style="display:none">
-        <label class="muted" for="chkBy" data-i18n="flex.checkedBy">复核人</label>
-        <select id="chkBy" style="max-width:220px"></select>
-      </span>
-    </div>
+    <!-- R2：填报页不再有"复核人"。复核是另一个动作，由复核人在管理页当日清单里签。 -->
     <div id="items"><p class="muted" data-i18n="entry.pickFirst">先选设备。</p></div>
     <button class="primary submit" id="send" data-i18n="entry.submit">提交本机今日全部读数</button>
     <div id="msg"></div>
@@ -200,15 +202,15 @@ $('#send').onclick = async () => {
   }).filter(r => r.value_text || (r.value_number !== null && isFinite(r.value_number)));
   $('#send').disabled = true;
   const eq = EQ.find(x => x.id === cur) || {};
-  const chk = document.getElementById('chkBy');
-  const mode = chk.closest('#chkWrap').style.display === 'none' ? 'off' : (chk.required ? 'required' : 'optional');
-  if (mode === 'required' && !(chk.value || '').trim()) {
+  const recBy = ($('#recBy').value || '').trim();
+  if (!recBy) {                       // R7：没签自己名字就不许提交
     $('#send').disabled = false;
-    flash('bad', esc(t('flex.checkedByReq')));
+    flash('bad', esc(t('entry.needStaffErr')));
+    $('#recBy').focus();
     return;
   }
-  const payload = {equipment_id: cur, reading_date: todayISO(), recorded_by: $('#recBy').value, readings};
-  if (mode !== 'off') payload.checked_by = (chk.value || '').trim() || null;
+  // R2：填报提交**不带** checked_by；带了后端也会 422，这里连发都不发
+  const payload = {equipment_id: cur, reading_date: todayISO(), recorded_by: recBy, readings};
   let r = null, netErr = null;
   try {
     r = await fetch('/api/readings/batch', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
@@ -262,23 +264,32 @@ async function loadEntryConfig(){
   return d;
 }
 
-function applyCheckedByMode(){
+function applyCheckedByMode() {
+  // R2 之后填报页没有复核控件了；这里只把"该族需要复核"变成一句提示，
+  // 让填完表的人知道下一步要找谁，而不是让他自己签两遍。
   const eq = EQ.find(x => x.id === cur) || {};
   const cfg = FLEXCFG.byCode[eq.code] || {};
-  const mode = cfg.checked_by_mode || 'optional';
-  const wrap = document.getElementById('chkWrap'), sel = document.getElementById('chkBy');
-  if (mode === 'off') { wrap.style.display = 'none'; sel.required = false; return; }
-  wrap.style.display = '';
-  sel.required = (mode === 'required');
-  sel.innerHTML = '<option value="">—</option>' + STAFF.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
-  const sg = cfg.signoff || {};
-  if (sg.checked_by) sel.value = sg.checked_by;
-  if (mode === 'required' && !sel.value) sel.setAttribute('data-need', '1'); else sel.removeAttribute('data-need');
+  const hint = document.getElementById('staffHint');
+  if (hint) hint.textContent = (cfg.checked_by_mode === 'required') ? t('entry.reviewAfter') : '';
+}
+
+async function addStaff() {
+  const nm = (window.prompt(t('entry.newStaffAsk')) || '').trim();
+  if (nm.length < 2) return;
+  try {
+    await api('/api/staff', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                             body: JSON.stringify({name: nm})});
+    await loadStaff();
+    $('#recBy').value = nm;
+    flash('ok', esc(t('entry.staffAdded')) + ' ' + nm);
+  } catch (e) { flash('bad', esc(String(e.message || e).slice(0, 80))); }
 }
 
 let STAFF = ['tech_a', 'tech_b'], CHEMICALS = [];
 
 async function loadStaff(){
+  const btn = document.getElementById('btnNewStaff');
+  if (btn && !btn.onclick) btn.onclick = addStaff;
   const sel = $('#recBy');
   const keep = sel.value;
   try {

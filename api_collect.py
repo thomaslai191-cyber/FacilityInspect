@@ -100,9 +100,19 @@ def _validate_device(body: dict, conn, pk=None):
     eq = body.get("equipment_id")
     if not eq or not conn.execute("SELECT 1 FROM equipment WHERE id=?", (eq,)).fetchone():
         raise HTTPException(422, "equipment_id 必须指向已存在的设备")
-    dup = conn.execute("SELECT id FROM device_connect WHERE equipment_id=? AND id<>?", (eq, pk or -1)).fetchone()
+    # R3（内部工单）：一台机常有 2–3 个 Modbus 站号，所以"这台机已有档案"不再是拒绝理由。
+    # 真正该拦的是**同一目标组合重复**（设备 + 连接方式 + host + port + 站号），
+    # 与库里的表达式唯一索引 ux_dc_target 同一口径 —— 两处不一致就会出现"界面能建、库插不进"。
+    unit = body.get("unit_id")
+    unit = int(unit) if unit not in (None, "") else None
+    dup = conn.execute(
+        "SELECT id FROM device_connect WHERE equipment_id=? AND conn_kind=?"
+        " AND COALESCE(host,'')=COALESCE(?, '') AND COALESCE(port,-1)=COALESCE(?,-1)"
+        " AND COALESCE(unit_id,0)=COALESCE(?,0) AND id<>?",
+        (eq, kind, (body.get("host") or "").strip() or None, body.get("port"), unit, pk or -1)).fetchone()
     if dup:
-        raise HTTPException(409, "该设备已有接入档案（id=%d），请改那份而不是新建" % dup["id"])
+        raise HTTPException(409, "同样的目标已建过（设备 %s / %s / 站号 %s，档案 id=%d）；"
+                                 "要加另一个站号请改站号后再新建" % (eq, kind, unit if unit is not None else "无", dup["id"]))
     if kind in ("modbus_tcp", "modbus_rtu_over_tcp", "daikin_local") and not (body.get("host") or "").strip():
         raise HTTPException(422, "%s 需要填 host" % kind)
     if kind == "rtu_serial" and not (body.get("serial_port") or "").strip():
@@ -154,7 +164,12 @@ def list_devices(all: int = 0):
         sql = ("SELECT d.*, e.code AS equipment_code, e.name AS equipment_name, "
                "(SELECT COUNT(*) FROM device_point p WHERE p.device_id=d.id AND p.enabled=1) AS n_points, "
                "(SELECT COUNT(*) FROM auto_readings a WHERE a.device_id=d.id) AS n_rows, "
-               "(SELECT MAX(ts) FROM auto_readings a WHERE a.device_id=d.id) AS last_row_ts "
+               "(SELECT MAX(ts) FROM auto_readings a WHERE a.device_id=d.id) AS last_row_ts, "
+               # R5③：现场要一眼看出哪台在掉线 —— 最后成功时间、最后值、连续失败次数
+               "(SELECT MAX(last_ok_at) FROM device_point p WHERE p.device_id=d.id) AS last_ok_at, "
+               "(SELECT MAX(consec_fails) FROM device_point p WHERE p.device_id=d.id) AS max_consec_fails, "
+               "(SELECT COALESCE(CAST(value_number AS TEXT), value_text) FROM auto_readings a "
+               "  WHERE a.device_id=d.id ORDER BY a.ts DESC LIMIT 1) AS last_value "
                "FROM device_connect d JOIN equipment e ON e.id=d.equipment_id")
         if not all:
             sql += " WHERE d.enabled=1"
@@ -522,6 +537,7 @@ def collect_stop(x_role: str | None = Header(None)):
 @router.post("/api/collect/scan")
 def scan_subnet(subnet: str | None = Query(None), limit: int = Query(60),
                 mdns: int = Query(1), mdns_seconds: float = Query(3.0),
+                probe_units: int = Query(1), unit_timeout_ms: int = Query(300),
                 x_role: str | None = Header(None)):
     """扫本机网段找候选设备。
 
@@ -586,6 +602,33 @@ def scan_subnet(subnet: str | None = Query(None), limit: int = Query(60),
                       "guess": "mDNS 广播", "oui": "",
                       "mdns_names": [i["name"].split(".", 1)[0] for i in insts],
                       "mdns_types": sorted({i["type"] for i in insts})})
+    # R4：光知道"哪台在线"不够，厂方 要的是 unit。对开了 Modbus 口的主机逐台只读探站号。
+    # 诚实分类：端口不开 / 端口开但一个站号都不答 / 探到了几个 —— 这三种在界面上必须分开写，
+    # **绝不把"无响应"写成站号 1**（那会让人以为配好了）。
+    if probe_units:
+        import collector
+        for h in found:
+            ports = [int(x) for x in (h.get("open_ports") or []) if str(x).isdigit()]
+            cand = [x for x in ports if x in (502, 503, 5020, 5021)] or ([502] if ports else [])
+            h["unit_probe"] = {"attempted": False, "port": None, "units": [],
+                               # 原因只在"状态本身说不清"时给；"端口开但不答站号"由前端标签表达，
+                               # 两处都写就会在界面上印成同一句话两遍（12-07 实测）
+                               "reason": "没有可试的 Modbus 端口" if not ports else ""}
+            for pt in cand:
+                try:
+                    r = collector.discover_units(h["ip"], pt, 1, 247, timeout_ms=int(unit_timeout_ms))
+                except Exception as e:
+                    h["unit_probe"]["reason"] = "探测失败：%s" % type(e).__name__
+                    continue
+                h["unit_probe"].update({"attempted": True, "port": pt,
+                                        "units": [{"unit": u["unit"], "fc": u["fc"],
+                                                   "address": u["address"],
+                                                   "registers": u["registers"]} for u in r["units"]],
+                                        "scanned": r["scanned"], "timeout_ms": r["timeout_ms"]})
+                if r["units"]:
+                    break
+            if h["unit_probe"]["units"]:
+                h["unit_probe"]["reason"] = ""
     return {"subnet": net, "scanned": len(hosts), "hosts": found,
             "mdns_backend": mdns.get("backend"), "mdns_types": mdns.get("types", []),
             "note": "扫描只给候选（活着的主机、开放端口、以及广播出来的服务名），"
@@ -632,6 +675,7 @@ def scan_import(body: dict, x_role: str | None = Header(None)):
     if kind not in CONN_KINDS:
         raise HTTPException(422, "conn_kind 不对")
     made = []
+    skipped = []   # R4：同一目标已存在的组合，逐条报出去而不是整批失败
     conn = db.connect()
     try:
         eqs = [dict(r) for r in conn.execute(
@@ -640,26 +684,29 @@ def scan_import(body: dict, x_role: str | None = Header(None)):
             ip = str(h.get("ip") or "").strip()
             if not ip:
                 continue
-            if conn.execute("SELECT 1 FROM device_connect WHERE host=?", (ip,)).fetchone():
-                continue
+            units = [int(u) for u in (h.get("units") or []) if str(u).isdigit()] or [None]
             eq = eqs[i % len(eqs)] if eqs else None
             if eq is None:
                 raise HTTPException(422, "库里还没有设备，先在管理页建机器再导入")
-            try:
-                _validate_device({"equipment_id": eq["id"], "conn_kind": kind, "host": ip,
-                                  "port": int(h.get("port") or 502)}, conn)
-            except HTTPException:
-                continue          # 该设备已有档案就跳过，不整批失败
-            conn.execute(
-                "INSERT INTO device_connect (equipment_id, conn_kind, host, port, iface, controller_model,"
-                " pointlist_available, notes, enabled, created_at, updated_at)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (eq["id"], kind, ip, int(h.get("port") or 502), "Ethernet",
-                 h.get("guess") or "扫描所得，型号未查证", "unknown",
-                 "扫描导入 " + str(h.get("mac") or ""), 0, _now_iso(), _now_iso()))
-            made.append({"ip": ip, "equipment": eq["code"]})
+            for u in units:
+                try:
+                    _validate_device({"equipment_id": eq["id"], "conn_kind": kind, "host": ip,
+                                      "port": int(h.get("port") or 502), "unit_id": u}, conn)
+                except HTTPException:
+                    skipped.append({"ip": ip, "unit": u, "why": "同一目标已存在或参数不对"})
+                    continue          # 单个组合不行不拖垮整批
+                conn.execute(
+                    "INSERT INTO device_connect (equipment_id, conn_kind, host, port, unit_id, iface,"
+                    " controller_model, pointlist_available, notes, enabled, created_at, updated_at)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (eq["id"], kind, ip, int(h.get("port") or 502), u, "Ethernet",
+                     h.get("guess") or "扫描所得，型号未查证", "unknown",
+                     "扫描导入 " + str(h.get("mac") or ""), 0, _now_iso(), _now_iso()))
+                made.append({"ip": ip, "unit": u, "equipment": eq["code"]})
         conn.commit()
-        return {"created": made, "note": "默认 enabled=0，请逐台核对站号与点位后再启用"}
+        return {"created": made, "skipped": skipped,
+                "note": "默认 enabled=0，请逐台核对站号与点位后再启用；"
+                        "一台机的多个站号会建成多行档案（R3）"}
     finally:
         conn.close()
 

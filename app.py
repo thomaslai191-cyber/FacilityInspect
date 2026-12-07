@@ -232,8 +232,10 @@ def api_batch(body: BatchIn):
     # 为什么无条件调用：required 的族若只在"请求带了 checked_by"时才检查，
     # 直接打 API 的调用（旧版页面、Power Apps、离线重放）就能绕过签核。
     # 为什么放在 batch_upsert 之前：签核被拒时不该留下半截读数。
+    # R2（内部工单）：填报提交走 stage="submit" —— 只写填报人，
+    # 带了 checked_by 直接 422。复核是另一个动作、另一次签名。
     api_flex.set_signoff(c, body.equipment_id, body.reading_date or _today(),
-                         body.recorded_by, body.checked_by)
+                         body.recorded_by, body.checked_by, stage="submit")
     result = logic.batch_upsert(c, body.equipment_id,
                                 [r.model_dump() for r in body.readings],
                                 reading_date=body.reading_date or _today(),

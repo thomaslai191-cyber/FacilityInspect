@@ -46,7 +46,7 @@ async function loadCollect() {
   document.getElementById('today').textContent = new Date().toLocaleDateString('sv');
   document.getElementById('colHint').textContent = t('col.hintN', { a: COL.devs.length });
   const tb = document.getElementById('devTbl');
-  if (!COL.devs.length) { tb.innerHTML = '<tr><td colspan=12 class="muted">' + esc(t('col.none')) + '</td></tr>'; return; }
+  if (!COL.devs.length) { tb.innerHTML = '<tr><td colspan=14 class="muted">' + esc(t('col.none')) + '</td></tr>'; return; }
   tb.innerHTML = COL.devs.map(d => '<tr' + (d.id === COL.selDev ? ' class="sel"' : '') + '>' +
     '<td><a href="#" data-dev="' + d.id + '">' + esc(d.equipment_code) + '</a> <span class="muted">' + esc(d.equipment_name) + '</span></td>' +
     '<td class="muted">' + esc(d.conn_kind) + '</td>' +
@@ -57,14 +57,23 @@ async function loadCollect() {
     '<td class="muted">' + esc(t(PL_KEY[d.pointlist_available] || 'col.pl_unknown')) + '</td>' +
     '<td class="num">' + d.n_points + '</td>' +
     '<td class="num">' + d.n_rows + '</td>' +
+    '<td class="muted mono">' + (d.last_ok_at ? esc(relAgo(d.last_ok_at)) : '—') +
+      (d.last_value != null && d.last_value !== '' ? ' · ' + esc(d.last_value) : '') + '</td>' +
+    '<td class="num' + ((d.max_consec_fails || 0) > 0 ? ' tick n' : '') + '">' + (d.max_consec_fails || 0) + '</td>' +
     '<td>' + (d.has_token ? '<span class="tick y">' + esc(t('col.tokenOn')) + '</span>' : '<span class="muted">' + esc(t('col.tokenOff')) + '</span>') + '</td>' +
     '<td class="tick ' + (d.enabled ? 'y' : 'n') + '">' + esc(d.enabled ? t('dash.on') : t('dash.off')) + '</td>' +
     '<td class="row"><button class="sm" data-edit="' + d.id + '">' + esc(t('dash.edit')) + '</button>' +
-      (role === 'manager' ? '<button class="sm" data-tok="' + d.id + '">' + esc(t('col.token')) + '</button>' +
+      (role === 'manager' ? '<button class="sm" data-unit="' + d.id + '">' + esc(t('col.addUnit')) + '</button>' +
+        '<button class="sm" data-tok="' + d.id + '">' + esc(t('col.token')) + '</button>' +
         '<button class="sm" data-off="' + d.id + '" data-on="' + d.enabled + '">' + esc(d.enabled ? t('dash.disable') : t('dash.enable')) + '</button>' : '') +
     '</td></tr>').join('');
   document.querySelectorAll('[data-dev]').forEach(a => a.onclick = ev => { ev.preventDefault(); COL.selDev = +a.dataset.dev; openPoints(); });
   document.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => devForm(COL.devs.find(x => x.id === +b.dataset.edit)));
+  // R3：同机再加站号 —— 预填设备/host/port，站号留空，避免现场手抄 IP 抄错
+  document.querySelectorAll('[data-unit]').forEach(b => b.onclick = () => {
+    const d = COL.devs.find(x => x.id === +b.dataset.unit) || {};
+    devForm(null, d);
+  });
   document.querySelectorAll('[data-tok]').forEach(b => b.onclick = () => tokenFlow(+b.dataset.tok));
   document.querySelectorAll('[data-off]').forEach(b => b.onclick = async () => {
     try {
@@ -74,24 +83,25 @@ async function loadCollect() {
   });
 }
 
-function devForm(d) {
+function devForm(d, cloneFrom) {
   d = d || null;
+  const cf = cloneFrom || null;                 // R3：从已有档案复制设备与地址，只换站号
   const eqOpts = COL.equip.map(e => [e.id, e.code + ' ' + e.name]);
-  const form = (d ? '' : sel('equipment_id', t('col.dev'), eqOpts, '')) +
-    sel('conn_kind', t('col.kind'), KINDS(), d ? d.conn_kind : 'modbus_tcp') +
-    inp('host', t('col.host'), d ? d.host : '') +
-    inp('port', t('col.port'), d ? d.port : 502, 'number') +
+  const form = (d ? '' : sel('equipment_id', t('col.dev'), eqOpts, cf ? String(cf.equipment_id) : '')) +
+    sel('conn_kind', t('col.kind'), KINDS(), cf ? cf.conn_kind : (d ? d.conn_kind : 'modbus_tcp')) +
+    inp('host', t('col.host'), cf ? (cf.host || '') : (d ? d.host : '')) +
+    inp('port', t('col.port'), cf ? (cf.port || 502) : (d ? d.port : 502), 'number') +
     inp('serial_port', t('col.com'), d ? d.serial_port : '') +
     inp('baudrate', t('col.baud'), d ? d.baudrate : 9600, 'number') +
     sel('parity', t('col.parity'), [['E', 'Even'], ['N', 'None'], ['O', 'Odd']], d ? d.parity : 'E') +
-    inp('unit_id', t('col.unit'), d ? d.unit_id : '', 'number') +
+    inp('unit_id', t('col.unit'), d ? d.unit_id : '', 'number') +   // clone 时故意留空：站号必须现场填或从扫描带入
     inp('rs485_bus_key', t('col.bus'), d ? d.rs485_bus_key : '') +
     inp('controller_model', t('col.model'), d ? d.controller_model : '') +
     sel('iface', t('col.iface'), [['', '—'], ['RS485', 'RS485'], ['Ethernet', 'Ethernet'], ['WiFi', 'WiFi'], ['none', t('col.ifNone')]], d ? d.iface : '') +
     sel('pointlist_available', t('col.pointlist'), [['unknown', t('col.pl_unknown')], ['yes', t('col.pl_yes')], ['no', t('col.pl_no')]], d ? d.pointlist_available : 'unknown') +
     inp('poll_seconds', t('col.period'), d ? d.poll_seconds : 300, 'number') +
     inp('notes', t('col.notes'), d ? d.notes : '');
-  openMd((d ? t('dash.edit') : t('col.addDev')) + ' · ' + t('col.title'), form);
+  openMd((d ? t('dash.edit') : (cf ? t('col.addUnit') : t('col.addDev'))) + ' · ' + t('col.title'), form);
   window.MD_HOOK = async v => {
     const body = { conn_kind: v.conn_kind, host: v.host || null, port: v.port ? +v.port : null,
       serial_port: v.serial_port || null, baudrate: v.baudrate ? +v.baudrate : 9600, parity: v.parity,
@@ -213,6 +223,29 @@ async function refreshStatus() {
   } catch (e) { /* 状态取不到不影响页面主体 */ }
 }
 
+function relAgo(iso) {
+  // R5③：现场看"多久没读到"比看时间戳有用，所以显示相对值
+  const t = Date.parse(String(iso).replace(/(\d{4}-\d{2}-\d{2})/, '$1') + (/[zZ]$/.test(iso) ? '' : 'Z'));
+  if (!isFinite(t)) return String(iso).slice(0, 16);
+  const m = Math.max(0, Math.round((Date.now() - t) / 60000));
+  if (m < 60) return m + 'm';
+  if (m < 60 * 48) return Math.round(m / 60) + 'h';
+  return Math.round(m / 1440) + 'd';
+}
+
+function unitCell(h) {
+  // R4：三种情况必须分开写清楚 —— 没探 / 端口开但一个站号都不答 / 探到 N 个。
+  // **绝不把"无响应"显示成站号 1**，那会让人以为已经配好了。
+  const up = h.unit_probe || {};
+  if (!up.attempted) return esc(t('col.unitNotProbed')) + (up.reason ? ' · ' + esc(up.reason) : '');
+  // 状态标签已经说清"端口开但不答站号"时，reason 为空就别再拖一个孤零零的"·"（12-07 实测）
+  if (!up.units || !up.units.length) return '<span class="muted">' + esc(t('col.unitNone')) +
+    (up.reason ? ' · ' + esc(up.reason) : '') + '</span>';
+  return up.units.map(u => '<label class="mono" style="display:inline-block;margin-right:6px">'
+    + '<input type="checkbox" data-hu="' + esc(h.ip) + '" data-port="' + (up.port || 502)
+    + '" value="' + u.unit + '" checked> ' + u.unit + '</label>').join('');
+}
+
 async function scanNet() {
   const box = document.getElementById('scanBox');
   box.style.display = '';
@@ -233,6 +266,7 @@ async function scanNet() {
         + esc((h.open_ports || []).join(', ') || '—') + '</td><td class="muted">' + esc(h.guess || '—')
         + (h.mdns_names && h.mdns_names.length ? '<br><span class="mono">' + esc(t('col.scanMdns')) + ': '
           + esc(h.mdns_names.join(', ')) + '</span>' : '')
+        + '</td><td class="mono">' + unitCell(h)
         + '</td><td><button class="sm" data-units="' + i + '">' + esc(t('col.scanUnits')) + '</button></td></tr>').join('')
       + '</tbody></table><div class="row"><button class="sm" id="btnScanImport">'
       + esc(t('col.scanImport')) + '</button></div><div class="muted">' + esc(r.note || '') + '</div>'
@@ -241,8 +275,20 @@ async function scanNet() {
       const pick = [...box.querySelectorAll('[data-sel]')].filter(c => c.checked)
         .map(c => r.hosts[+c.dataset.sel]);
       if (!pick.length) { flash('bad', esc(t('col.scanPick'))); return; }
-      const out = await cFetch('/api/collect/scan/import', 'POST', {hosts: pick, conn_kind: 'modbus_tcp'});
-      flash('ok', esc(t('col.scanMade', {n: (out.created || []).length})));
+      // R4：带上现场勾选的站号，一台机可以一次建多行档案（R3 之后库允许）
+      const byIp = {};
+      pick.forEach(h => { byIp[h.ip] = h; });
+      const rows = [];
+      box.querySelectorAll('[data-hu]').forEach(cb => {
+        if (!cb.checked || !byIp[cb.dataset.hu]) return;
+        const h = byIp[cb.dataset.hu];
+        rows.push(Object.assign({}, h, {port: +cb.dataset.port, units: [Number(cb.value)]}));
+      });
+      // 没探到站号的主机仍按整台建一行（站号留空，让厂务现场补），但界面会标"站号未确认"
+      pick.forEach(h => { if (!rows.some(x => x.ip === h.ip)) rows.push(Object.assign({}, h, {units: []})); });
+      const out = await cFetch('/api/collect/scan/import', 'POST', {hosts: rows, conn_kind: 'modbus_tcp'});
+      flash('ok', esc(t('col.scanMade', {n: (out.created || []).length}))
+        + ((out.skipped || []).length ? ' · ' + esc(t('col.scanSkipN', {n: out.skipped.length})) : ''));
       loadCollect();
     };
     // 逐台只读探站号：把「哪台设备真的在应答 Modbus、哪些站号存在」变成现场能点一下看到的东西
@@ -298,6 +344,14 @@ function paintLabels() {
 function bindCollect() {
   paintLabels();
   paintRole();
+  // 12-07 回归：抽 paintLabels() 时把这段事件绑定一起删掉了 ⇒ 采集页"切换为管理者"点了没反应，
+  // 扫描接口全部 403。文案与事件是两回事，重构时不能顺手删。
+  const rt = document.getElementById('roleToggle');
+  if (rt) rt.onclick = () => {
+    role = role === 'manager' ? 'tech' : 'manager';
+    localStorage.setItem('pi_role', role);
+    paintRole(); loadCollect();
+  };
   document.getElementById('btnAddDev').onclick = () => devForm(null);
   document.getElementById('btnRunOnce').onclick = runOnce;
   document.getElementById('btnCfg').onclick = cfgForm;

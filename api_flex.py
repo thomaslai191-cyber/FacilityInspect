@@ -482,42 +482,94 @@ def patch_chemical(cid: int, body: dict, x_role: str | None = Header(None)):
         conn.close()
 
 
-def set_signoff(conn, eq_id: int, edate: str, recorded_by=None, checked_by=None):
-    """写复核签名；族 mode=off 就忽略。返回 (是否写入, mode)。"""
+def _norm_who(x):
+    return " ".join(str(x or "").split()).casefold()
+
+
+def set_signoff(conn, eq_id: int, edate: str, recorded_by=None, checked_by=None, stage="submit"):
+    """签核写入，**填报与复核是两次动作**（内部工单 R2）。
+
+    · `stage="submit"`（录入页提交）：只写 `recorded_by`。带了 `checked_by` 一律 422 ——
+      现场出现过"填表的人自己把复核也勾了"，那样这一行就再没有第二双眼睛看过。
+    · `stage="review"`（复核端点）：只写 `checked_by`，并且**拒绝与填报人同名**
+      （忽略大小写与多余空格），否则等于没复核。
+    · 族 `checked_by_mode=off` 时复核直接忽略（不报错，前端一套代码走三种模式）。
+    · **历史行不回填、不改**：旧数据里两栏同值的就留着，只在导出里标当时的规则。
+    """
     fam = conn.execute("""SELECT f.checked_by_mode FROM equipment e
                           LEFT JOIN (SELECT equipment_id, MIN(family_id) fid FROM equipment_family
                                      WHERE is_primary=1 GROUP BY equipment_id) m ON m.equipment_id=e.id
                           LEFT JOIN families f ON f.id=COALESCE(m.fid, e.family_id)
                           WHERE e.id=?""", (eq_id,)).fetchone()
     mode = (fam["checked_by_mode"] if fam else "optional") or "optional"
+    who = (checked_by or "").strip()
+    if stage == "submit":
+        if who:
+            raise HTTPException(422, "填报提交不接受复核人（checked_by）；请填报后由复核人单独签核 "
+                                     "/ entry submit does not accept checked_by")
+        if mode == "off":
+            rec = (recorded_by or "").strip() or None
+            conn.execute("""INSERT INTO entry_signoffs (equipment_id, entry_date, recorded_by)
+                            VALUES (?,?,?)
+                            ON CONFLICT(equipment_id, entry_date) DO UPDATE SET
+                              recorded_by=COALESCE(excluded.recorded_by, entry_signoffs.recorded_by)""",
+                         (eq_id, edate, rec))
+            return False, mode
+        conn.execute("""INSERT INTO entry_signoffs (equipment_id, entry_date, recorded_by)
+                        VALUES (?,?,?)
+                        ON CONFLICT(equipment_id, entry_date) DO UPDATE SET
+                          recorded_by=COALESCE(excluded.recorded_by, entry_signoffs.recorded_by)""",
+                     (eq_id, edate, (recorded_by or "").strip() or None))
+        return True, mode
+    # ---- stage == "review"
     if mode == "off":
         return False, mode
-    who = (checked_by or "").strip()
-    if mode == "required" and not who:
-        raise HTTPException(422, "该族要求复核人签名（checked_by_mode=required）")
+    if not who:
+        raise HTTPException(422, "复核必须签名（复核人不能为空）/ reviewer name is required")
+    prev = conn.execute("SELECT recorded_by FROM entry_signoffs WHERE equipment_id=? AND entry_date=?",
+                        (eq_id, edate)).fetchone()
+    rec = (prev["recorded_by"] if prev and prev["recorded_by"] else None)
+    if not rec:
+        # 填报人也可能只存在于读数行（旧数据、或签核行没写上的情况）。
+        # 只看 entry_signoffs 会漏判同人 ⇒ 复核人等于填报人却过了闸（12-07 实测撞到）。
+        r2 = conn.execute("SELECT recorded_by FROM readings WHERE equipment_id=? AND reading_date=?"
+                          " AND recorded_by IS NOT NULL AND recorded_by<>'' ORDER BY created_at DESC LIMIT 1",
+                          (eq_id, edate)).fetchone()
+        rec = (r2["recorded_by"] if r2 else None)
+    rec = rec or (recorded_by or "")
+    if _norm_who(rec) == _norm_who(who):
+        raise HTTPException(422, "复核人不能与填报人同名（当前填报人：%s）/ reviewer must differ from recorder"
+                           % (rec or "未填"))
     conn.execute("""INSERT INTO entry_signoffs (equipment_id, entry_date, recorded_by, checked_by, checked_at)
                     VALUES (?,?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))
                     ON CONFLICT(equipment_id, entry_date) DO UPDATE SET
-                      recorded_by=COALESCE(excluded.recorded_by, entry_signoffs.recorded_by),
+                      recorded_by=COALESCE(entry_signoffs.recorded_by, excluded.recorded_by),
                       checked_by=COALESCE(NULLIF(excluded.checked_by,''), entry_signoffs.checked_by),
                       checked_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')""",
-                 (eq_id, edate, recorded_by, who or None))
+                 (eq_id, edate, (rec or "").strip() or None, who))
     return True, mode
 
 
 @router.post("/api/signoff")
-def save_signoff(body: dict, x_role: str | None = None):
-    """复核人签名。mode=off 的族直接忽略（不报错，方便前端一套代码走三种模式）。"""
+@router.post("/api/flex/signoff")
+def save_signoff(body: dict, x_role: str | None = Header(None)):
+    """复核签核（R2）：**必须是管理者角色**，且只写 `checked_by`。
+
+    填报那一栏由录入提交写，这里带了 `recorded_by` 也只用于同人比对，不覆盖已有值。
+    """
+    _mgr(x_role)
     eq_id, edate = int(body.get("equipment_id") or 0), str(body.get("reading_date") or "")
     if not eq_id or not edate:
         raise HTTPException(422, "equipment_id 与 reading_date 必填")
     conn = db.connect()
     try:
-        wrote, mode = set_signoff(conn, eq_id, edate, body.get("recorded_by"), body.get("checked_by"))
+        wrote, mode = set_signoff(conn, eq_id, edate, body.get("recorded_by"),
+                                  body.get("checked_by"), stage="review")
         conn.commit()
         return {"ok": True, "written": wrote, "checked_by_mode": mode}
     finally:
         conn.close()
+
 
 
 @router.get("/api/entry-config")

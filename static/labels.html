@@ -59,13 +59,33 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 window.PI_ON_LANG_CHANGE = () => render();
 
-function defaultBase(){
-  // 一律用当前 origin（同源就同源，走域名/反代就用域名）——源码里不写死任何 IP 或协议。
-  // 只有当用户把输入框清空时，才回退到 localStorage 里保存的默认值。
-  return location.origin || (localStorage.getItem('pi_base_url') || '');
+let SRV = {recommended_base: '', is_loopback: true, note: ''};
+
+function baseIsUsable(v) {
+  // R1：127.0.0.1 / localhost / 0.0.0.0 编进二维码，手机一定打不开 ⇒ 禁止生成，不是提示。
+  const host = String(v || '').replace(/^https?:\/\//, '').split(':')[0].split('/')[0];
+  return !!host && !/^(127\.|localhost$|0\.0\.0\.0)/i.test(host);
+}
+
+async function loadServerBase() {
+  try {
+    SRV = await (await fetch('/api/labels/base')).json();
+  } catch (e) {
+    SRV = {recommended_base: '', is_loopback: true, note: String(e)};
+  }
+  // 浏览器 origin 只当兜底候选：服务端拿不到局域网 IP 时才用，且仍然要过 baseIsUsable
+  const cand = SRV.recommended_base || (baseIsUsable(location.origin) ? location.origin : '');
+  return cand;
 }
 function urlFor(code){ return $('#base').value.replace(/\/+$/,'') + '/entry?eq=' + encodeURIComponent(code) + '&date=today'; }
 function render(){
+  const base = ($('#base').value || '').trim();
+  if (!baseIsUsable(base)) {
+    // 明确禁止：不出二维码，只出红字与原因，避免"打印了一叠扫不开的贴纸"贴到设备上才发现
+    $('#sheet').innerHTML = `<div class="result bad" style="margin:16px">`
+      + esc(t('labels.noLoopback')) + `<br><span class="muted">` + esc(SRV.note || '') + `</span></div>`;
+    return;
+  }
   $('#sheet').innerHTML = EQ.map(e => `
     <div class="st">
       <h3>${esc(e.name)}</h3>
@@ -86,7 +106,9 @@ function render(){
 (async () => {
   EQ = (await (await fetch('/api/equipment?lang=' + PI_LANG)).json()).equipment;
   const saved = localStorage.getItem('pi_base_url');
-  $('#base').value = defaultBase() || saved || '';
+  const cand = await loadServerBase();
+  // 服务端推荐值优先于浏览器 origin；localStorage 只作为"上次手改过"的兜底
+  $('#base').value = cand || (baseIsUsable(saved) ? saved : '') || '';
   $('#base').addEventListener('input', () => {
     const v = $('#base').value.trim();
     if (v) localStorage.setItem('pi_base_url', v);

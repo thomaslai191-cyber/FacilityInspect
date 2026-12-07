@@ -19,11 +19,13 @@
     <a href="/api/export/daily?fmt=html" data-i18n="nav.print"></a>
     <a href="/api/export/daily?fmt=csv" data-i18n="nav.export"></a>
   </nav>
+    <!-- R6（内部工单）：厂方「switch to manager 要放在上面」。
+         原来它在下面第一张卡里，手机上要先滚过导航才看到；现在与语言开关同一行。 -->
+    <button class="sm" id="toggle"></button>
 </header>
 <main>
   <div class="card row" style="justify-content:space-between">
     <span><span data-i18n="dash.role">角色：</span><strong id="role"></strong> <span class="muted" data-i18n="dash.roleNote"></span></span>
-    <button class="sm" id="toggle"></button>
   </div>
 
   <div class="card">
@@ -167,7 +169,15 @@ async function load(){
     ? d.unfilled_today.map(e=>`<span class="badge no" style="display:inline-block;margin:3px 6px 3px 0;padding:6px 10px;border-radius:99px">
         ${esc(e.name)} ${esc(e.code)} · ${esc(t('entry.notFilledN', {n: e.items_missing}))}</span>`).join('')
     : `<span class="badge yes" style="padding:6px 10px;border-radius:99px">${esc(t('dash.allFilled'))}</span>`;
-  $('#filled').innerHTML = d.filled_today.map(e=>`${esc(e.name)} ${e.items_today}/${e.items_total}`).join(' / ') || '—';
+  // R2：复核是独立动作，入口在"今日已填报"清单里，每台一个按钮（填报页已无复核控件）
+  $('#filled').innerHTML = d.filled_today.length
+    ? d.filled_today.map(e=>`<span class="badge" style="display:inline-flex;align-items:center;gap:6px;margin:3px 8px 3px 0;padding:6px 10px;border-radius:99px">
+        ${esc(e.name)} ${e.items_today}/${e.items_total}
+        <button class="sm" data-review="${e.id}" ${role === 'manager' ? '' : 'disabled'}>${esc(t('dash.review'))}</button>
+        ${e.checked_by ? '<span class="muted">✓ ' + esc(e.checked_by) + '</span>' : ''}
+      </span>`).join('')
+    : '—';
+  document.querySelectorAll('[data-review]').forEach(b => { b.onclick = () => openReview(+b.dataset.review); });
   const allSub = (d.unfilled_today || []).concat(d.filled_today || []);
   $('#lastSub').innerHTML = allSub.map(e=>{
     const rt = relTime(e.last_reading_at);
@@ -192,6 +202,27 @@ async function load(){
     openEdit(it, b.dataset.name);
   });
 }
+async function openReview(eqId) {
+  if (role !== 'manager') { alert(t('dash.reviewNeedMgr')); return; }
+  const names = await loadStaffNames();
+  const pick = window.prompt(t('dash.reviewAsk'), names[0] || '');
+  if (!pick) return;
+  try {
+    const r = await fetch('/api/flex/signoff', {method:'POST',
+      headers:{'Content-Type':'application/json','X-Role':'manager'},
+      body: JSON.stringify({equipment_id: eqId, reading_date: ($('#d').textContent || '').trim(),
+                            checked_by: pick.trim()})});
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { alert((j && (j.detail || j.error)) || ('HTTP ' + r.status)); return; }
+    load();
+  } catch (e) { alert(String(e)); }
+}
+
+async function loadStaffNames() {
+  try { const d = await (await fetch('/api/staff')).json(); return (d.staff || []).map(x => x.name); }
+  catch (e) { return []; }
+}
+
 function refresh(){ load(); loadMaster(); }
 
 function openEdit(it, name){

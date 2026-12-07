@@ -4,7 +4,7 @@
 """
 import datetime as dt
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Header, HTTPException, Query, Request
 
 import db
 import i18n_data as I
@@ -37,10 +37,14 @@ def api_dashboard(request: Request, lang: str | None = Query(None)):
                          (e["id"],)).fetchone()[0]
         last_day = c.execute("SELECT MAX(reading_date) FROM readings WHERE equipment_id=?",
                              (e["id"],)).fetchone()[0]
+        sg = c.execute("SELECT recorded_by, checked_by FROM entry_signoffs "
+                       "WHERE equipment_id=? AND entry_date=?", (e["id"], t)).fetchone()
         row = {"id": e["id"], "code": e["code"], "name_zh": e["name"], "name_en": e["name_en"],
                "name": I.pick(L, e["name"], e["name_en"]),
                "items_total": total, "items_today": got, "items_missing": max(total - got, 0),
-               "last_reading_at": last, "last_reading_date": last_day}
+               "last_reading_at": last, "last_reading_date": last_day,
+               "recorded_by": (sg["recorded_by"] if sg else None),
+               "checked_by": (sg["checked_by"] if sg else None)}
         (filled if got >= total else unfilled).append(row)
         ov = c.execute("SELECT COUNT(*) FROM readings WHERE equipment_id=? AND is_out_of_range=1 "
                        "AND reading_date BETWEEN ? AND ?", (e["id"], lo, t)).fetchone()[0]
@@ -109,6 +113,64 @@ def api_staff(request: Request, all: int = 0, lang: str | None = Query(None)):
     c.close()
     return {"count": len(out), "staff": out,
             "note": "名单为占位示例，待厂务给真人；pin 字段本版未启用"}
+
+@router.get("/api/labels/base")
+def labels_base(request: Request):
+    """R1：贴纸页的 base URL 由服务端给，不用浏览器 origin。
+
+    病根：`labels.html` 原来用 `location.origin` ⇒ **在电脑上用 127.0.0.1 打开，
+    生成的二维码就写死 127.0.0.1，手机扫了打不开**（厂方 原话「label 不能使用 127.0.0.1」）。
+    局域网 IP 只有服务端知道自己那张网卡是什么，所以这里给 `recommended_base`；
+    取不到局域网 IP（离线/多网卡歧义）时明确返回 `is_loopback=true`，前端**禁止生成**。
+    """
+    import netconfig
+    port = request.url.port or (request.url.port if request.url.port else None)
+    if not port:
+        try:
+            port = int(netconfig.resolve().get("port") or 8090)
+        except Exception:
+            port = 8090
+    ip = ""
+    try:
+        ip = netconfig.lan_ip() or ""
+    except Exception:
+        ip = ""
+    loop = (not ip) or ip.startswith("127.") or ip == "0.0.0.0"
+    return {"recommended_base": ("" if loop else "http://%s:%s" % (ip, port)),
+            "lan_ip": ip, "port": int(port), "is_loopback": bool(loop),
+            "note": ("取不到局域网 IP：可能离线或多网卡歧义，请手动填车间能访问的地址"
+                     if loop else "车间手机与本机需在同一网段")}
+
+
+@router.post("/api/staff")
+def add_staff(body: dict, x_role: str | None = Header(None)):
+    """R7：技术员自己加名字（厂方「Technician 需要加名字」）。
+
+    为什么允许现场自助加人：名单由厂务预先录好永远滞后，缺一个名字就等于
+    那一班没人能签自己 —— 宁可让填表的人自己补，也别逼他签别人的名字。
+    重名（忽略大小写与空格）拒绝，否则 recorded_by 分成两个写法、追溯会断。
+    """
+    if (x_role or "").strip().lower() not in ("manager", "tech", "technician"):
+        raise HTTPException(403, "需要管理者或技术员角色")
+    name = str(body.get("name") or "").strip()
+    if len(name) < 2:
+        raise HTTPException(422, "名字至少两个字符")
+    if len(name) > 40:
+        raise HTTPException(422, "名字太长（≤40 字符）")
+    c = db.connect()
+    try:
+        dup = [r["name"] for r in c.execute("SELECT name FROM staff").fetchall()
+               if " ".join(str(r["name"]).split()).casefold() == " ".join(name.split()).casefold()]
+        if dup:
+            raise HTTPException(409, "已有同名填报人：%s" % dup[0])
+        mx = c.execute("SELECT COALESCE(MAX(sort_order), 0) m FROM staff").fetchone()["m"]
+        c.execute("INSERT INTO staff (name, name_en, sort_order, is_active) VALUES (?,?,?,1)",
+                  (name, body.get("name_en") or name, mx + 1))
+        c.commit()
+        return {"ok": True, "name": name}
+    finally:
+        c.close()
+
 
 @router.get("/api/grid")
 def grid(equipment_id: int, year: int | None = None, month: int | None = None,

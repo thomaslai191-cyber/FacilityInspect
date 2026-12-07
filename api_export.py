@@ -61,27 +61,38 @@ L = {
     "auto_min": ("自动最小", "Auto min"),
     "auto_max": ("自动最大", "Auto max"),
     "auto_outs": ("自动越界次数", "Auto out-of-range"),
+    "auto_units_text": ("按站号", "By unit"),
 }
 
 CSV_COLS = ["date", "equipment_code", "equipment", "item", "unit", "baseline_min", "baseline_max",
             "value", "status", "recorded_by", "checked_by", "source", "time", "note",
-            "auto_last", "auto_min", "auto_max", "auto_out_count"]
+            "auto_last", "auto_min", "auto_max", "auto_out_count", "auto_units_text"]
 
 
 def short_src(v, lang="zh"):
-    """来源列缩写：auto:modbus_tcp:127.0.0.1+manual → 自动(modbus_tcp)+人工。
+    """来源列缩写：`auto:modbus_tcp:10.0.0.9:u7+manual` → `自动(modbus_tcp·站7)+人工`。
 
-    为什么页面要缩写、CSV 要留全值：一行 14 列，完整串带 IP 会把行顶成两行，
-    打印出来反而读错；核对用的完整来源在 CSV 里一个字都不少。
+    为什么页面缩写、CSV 留全值：一行十几列，完整串带 IP 会把行顶成两行，打印出来反而读错。
+    **边界（内部工单 R5）**：打印页**永远不出现真实 IP 与站号以外的目标信息**，
+    只写"连接方式 + 站号"；完整来源（含 host）只在 CSV 里，CSV 属内部核对件，
+    不进公开仓、不进示例包。
     """
     v = str(v or "")
     if "auto:" not in v:
         return None
-    kind = v.split("auto:", 1)[1].split(":")[0].split("+")[0]
+    tail = v.split("auto:", 1)[1]
+    parts = tail.split("+")[0].split(":")
+    kind = parts[0]
+    unit = None
+    for x in parts[1:]:
+        if x.startswith("u") and x[1:].isdigit():
+            unit = int(x[1:])
     has_manual = "manual" in v
+    who = "%s·站%d" % (kind, unit) if unit is not None else kind
     if lang == "zh":
-        return "自动(%s)%s" % (kind, "+人工" if has_manual else "")
-    return "auto:%s%s" % (kind, "+manual" if has_manual else "")
+        return "自动(%s)%s" % (who, "+人工" if has_manual else "")
+    return "auto:%s%s" % (who if unit is None else "modbus unit %d" % unit if kind.startswith("modbus") else who,
+                          "+manual" if has_manual else "")
 
 
 def _status(row):
@@ -109,6 +120,7 @@ def collect(conn, day: str):
             "SELECT check_item_id, value_number, value_text, recorded_by, note, is_out_of_range, reading_time "
             "FROM readings WHERE equipment_id=? AND reading_date=?", (e["id"], day)).fetchall()}
         auto = {}
+        auto_units = {}
         try:
             lo_ts, hi_ts = collector.local_day_utc_range(day)
             for r in conn.execute(
@@ -122,6 +134,19 @@ def collect(conn, day: str):
                 blob = d.pop("last_blob", "") or ""
                 d["auto_last"] = blob.split(chr(31), 1)[1] if chr(31) in blob else None
                 auto[(d["equipment_id"], d["check_item_id"])] = d
+            # R3④：同一检查项可能来自多个站号，按 (项, 站号) 再聚一次，
+            # 否则"自动末值"会把 3 个站号的值混成一个数，现场根本看不出是哪一路坏了。
+            per_unit = {}
+            for r in conn.execute(
+                    "SELECT check_item_id, COALESCE(unit_id, 0) u, COUNT(*) n,"
+                    " MAX(ts || char(31) || COALESCE(CAST(value_number AS TEXT), value_text, '')) blob"
+                    " FROM auto_readings WHERE equipment_id=? AND ts>=? AND ts<?"
+                    " GROUP BY check_item_id, u", (e["id"], lo_ts, hi_ts)).fetchall():
+                d2 = dict(r)
+                blob = d2.pop("blob", "") or ""
+                per_unit.setdefault(d2["check_item_id"], []).append(
+                    (d2["u"], blob.split(chr(31), 1)[1] if chr(31) in blob else None))
+            auto_units[e["id"]] = per_unit
         except Exception:
             auto = {}        # 老库还没建 auto_readings 时，导出照旧出人工表，不整页 500
         for it in items:
@@ -142,9 +167,23 @@ def collect(conn, day: str):
                 "auto_last_ts": a.get("last_ts"), "auto_last": a.get("auto_last"), "auto_n": a.get("n") or 0,
                 "auto_min": a.get("lo"), "auto_max": a.get("hi"), "auto_outs": a.get("outs") or 0,
                 "auto_src": a.get("srcs") or "",
+                "auto_units_text": _fmt_units(auto_units.get(e["id"], {}).get(it["id"], [])),
                 "time": r.get("reading_time") or "", "note": r.get("note") or "",
                 "cumulative": it["is_cumulative"], "input_type": it["input_type"]})
     return rows
+
+
+def _fmt_units(pairs, keep=2):
+    """站号级自动值：`站1=37.5 / 站7=41.2`；超过 keep 个就折叠成 `+N`。
+
+    为什么折叠：A4 横向一行放不下 5 个站号的全值，宁可少显示也不能把表挤成两行读错。
+    """
+    if not pairs:
+        return ""
+    parts = ["站%d=%s" % (u, v) for u, v in pairs[:keep]]
+    if len(pairs) > keep:
+        parts.append("+%d" % (len(pairs) - keep))
+    return " / ".join(parts)
 
 
 def to_csv(rows, lang: str) -> bytes:
@@ -152,10 +191,10 @@ def to_csv(rows, lang: str) -> bytes:
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\r\n")
     head = {"zh": ["日期", "设备编号", "设备", "检查项", "单位", "下限", "上限", "读数", "判定",
-                   "填报人", "复核人", "来源", "时间", "备注", "自动末值", "自动最小", "自动最大", "自动越界次数"],
+                   "填报人", "复核人", "来源", "时间", "备注", "自动末值", "自动最小", "自动最大", "自动越界次数", "按站号"],
             "en": ["Date", "Equipment code", "Equipment", "Check item", "Unit", "Min", "Max", "Reading",
                    "Result", "Recorded by", "Checked by", "Source", "Time", "Note",
-                   "Auto last", "Auto min", "Auto max", "Auto out-of-range"]}[lang]
+                   "Auto last", "Auto min", "Auto max", "Auto out-of-range", "By unit"]}[lang]
     w.writerow(head)
     for r in rows:
         st = _status(r)
@@ -174,7 +213,8 @@ def to_csv(rows, lang: str) -> bytes:
                     "" if not r.get("auto_n") else r.get("auto_last", ""),
                     "" if not r.get("auto_n") else r.get("auto_min", ""),
                     "" if not r.get("auto_n") else r.get("auto_max", ""),
-                    "" if not r.get("auto_n") else r.get("auto_outs", "")])
+                    "" if not r.get("auto_n") else r.get("auto_outs", ""),
+                    r.get("auto_units_text", "")])
     return b"\xef\xbb\xbf" + buf.getvalue().encode("utf-8")
 
 
@@ -236,7 +276,7 @@ def to_html(rows, lang: str, day: str) -> str:
             out.append("".join("<th>%s</th>" % h(L[k][z]) for k in
                        ("item", "unit", "baseline", "value", "status", "time", "recorded_by",
                         "checked_by", "source", "note",
-                        "auto_last", "auto_min", "auto_max", "auto_outs")) + "</tr></thead><tbody>")
+                        "auto_last", "auto_min", "auto_max", "auto_outs", "auto_units_text")) + "</tr></thead><tbody>")
         st = _status(r)
         base = L["na"][z]
         if r["baseline_min"] is not None or r["baseline_max"] is not None:
@@ -254,8 +294,9 @@ def to_html(rows, lang: str, day: str) -> str:
                        h(r["note"])) +
                        # 自动四列一律 .get()：老调用方（含自检的假行）没这几个键时不该炸
                        ("<td class='num'>%s</td><td class='num'>%s</td><td class='num'>%s</td><td class='num'>%s</td>"
+                        "<td>%s</td>"
                         % tuple(h(r.get(k) if r.get("auto_n") else "") for k in
-                                ("auto_last", "auto_min", "auto_max", "auto_outs"))))
+                                ("auto_last", "auto_min", "auto_max", "auto_outs", "auto_units_text"))))
     if cur is not None:
         out.append("</tbody></table>")
     out.append('<div class="sig">%s<span>&nbsp;</span><span style="margin-left:40px">%s：'
@@ -297,7 +338,9 @@ def _selftest() -> bool:
     # 禁词用拼接写：否则这几行字面量会先把自己匹配上（上一版就这么自指炸掉过）
     for bad in ("INSERT " + "INTO", "UPDATE " + "check", "DELETE " + "FROM", "execute" + "script"):
         assert bad not in src, "导出模块不该出现写语句 " + bad
-    assert len(CSV_COLS) == 18, "CSV 列数变了要同步表头（含自动四列）"
+    # R3④ 之后 19 列（多一个"按站号"）。列数变了必须同步表头与 to_csv 的写出顺序，
+    # 这条断言就是防止只改一处。
+    assert len(CSV_COLS) == 19, "CSV 列数变了要同步表头（含自动四列 + 按站号）"
     assert "@page{size:A4 landscape" in CSS, "打印页必须是 A4 横向"
     # 零脚本/零 CDN 要查的是**渲染出来的页面**，不是本文件源码（上一版拿源码自查，
     # 被文档里"零 CDN"这几个字自己把自己判死了）
