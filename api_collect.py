@@ -513,6 +513,69 @@ def auto_series(equipment_id: int, check_item_id: int, days: int = 7):
     finally:
         conn.close()
 
+@router.get("/api/auto/series-units")
+def auto_series_units(equipment_id: int, check_item_id: int, days: int = 7,
+                      date: str | None = Query(None)):
+    """R8：趋势图按**站号**拆线 —— 一台机挂 2–3 个从站时，混在一条线上看不出是谁报的。
+
+    每条线 = (检查项 × 站号)。图例只给 `u<站号>` 与档案名/控制器型号，
+    **绝不给真实 IP**：IP 只在现役库里（公开包与页面图例都不该带它，12-07 定的边界）。
+    人工值不在这条路径里 —— 前端把人工序列画实线、自动序列画虚线，**不做平均合并**。
+    """
+    import datetime as dt
+    day = date or dt.date.today().isoformat()
+    span = max(1, min(int(days), 366))
+    start = (dt.date.fromisoformat(day) - dt.timedelta(days=span - 1)).isoformat()
+    conn = db.connect()
+    try:
+        prof = [dict(r) for r in conn.execute(
+            "SELECT id, unit_id, controller_model, conn_kind, host, port, notes"
+            " FROM device_connect WHERE equipment_id=?", (equipment_id,)).fetchall()]
+        by_id = {p["id"]: p for p in prof}
+        rows = [dict(r) for r in conn.execute(
+            "SELECT device_id, ts, value_number, value_text, is_out_of_range, quality"
+            " FROM auto_readings WHERE equipment_id=? AND check_item_id=? ORDER BY ts",
+            (equipment_id, check_item_id)).fetchall()]
+        units = {}
+        for r in rows:
+            p = by_id.get(r["device_id"]) or {}
+            u = p.get("unit_id")
+            key = u if u is not None else 0
+            d = str(r["ts"])[:10]
+            bucket = units.setdefault(key, {"unit": u, "profile_id": r["device_id"],
+                                            "label": _unit_label(p), "points": {}})
+            v = r["value_number"] if r["value_number"] is not None else r["value_text"]
+            # 同一站号同一天多次采样：图线取当日**末值**，不是平均 ——
+            # 平均会把"早上正常、下午超标"抹平成看起来正常，那是最危险的画法
+            bucket["points"][d] = {"value": v, "out": int(r["is_out_of_range"] or 0),
+                                   "quality": r["quality"], "ts": r["ts"]}
+        out = []
+        for key in sorted(units):
+            b = units[key]
+            pts = [{"date": k, **v} for k, v in sorted(b["points"].items())
+                   if k >= start]
+            if not pts:
+                continue
+            out.append({"unit": b["unit"], "profile_id": b["profile_id"], "label": b["label"],
+                        "count": len(pts), "points": pts,
+                        "out_count": sum(1 for x in pts if x["out"])})
+        return {"equipment_id": equipment_id, "check_item_id": check_item_id,
+                "days": span, "start": start, "end": day, "units": out,
+                "note": "每条线 = 检查项 × 站号；取当日末值（不平均）；图例不含真实 IP"}
+    finally:
+        conn.close()
+
+
+def _unit_label(p: dict) -> str:
+    """图例文字：优先控制器型号，其次档案备注；**永远不含 host/IP**。"""
+    model = str(p.get("controller_model") or "").strip()
+    kind = str(p.get("conn_kind") or "").strip()
+    u = p.get("unit_id")
+    tail = "u%s" % (u if u is not None else "-")
+    name = model or kind
+    return ("%s · %s" % (tail, name)) if name else tail
+
+
 # ── 采集器运行控制（厂方 12-07 定：跑在厂内常开机的 exe 进程内，界面上可启停）──
 @router.get("/api/collect/status")
 def collect_status():

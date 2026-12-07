@@ -476,6 +476,34 @@ def _selftest():
     # 清理：默认关；force 才动；只删 auto_readings
     assert utc_ts().endswith("Z") and len(utc_ts()) == 20, "ts 必须是定宽秒级 ISO"
     n += 1
+    # R3/R8 回归（12-07 升级演练撞出来）：同一秒、同一检查项、**不同站号**必须都存得下。
+    # 旧唯一键 ux_auto_pt(equipment_id, check_item_id, ts) 不含站号，
+    # 第二个站号的值会被当成"重放"**静默丢弃** —— 档案建了多行，数据还是丢，最难查的那种。
+    tp2 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tmp", "selftest_units.db")
+    os.makedirs(os.path.dirname(tp2), exist_ok=True)
+    if os.path.exists(tp2):
+        os.remove(tp2)
+    c2 = sqlite3.connect(tp2)
+    c2.row_factory = sqlite3.Row
+    try:
+        c2.executescript(db.SCHEMA)
+        c2.execute("INSERT INTO equipment (id,name,code,is_active) VALUES (1,'t','T-01',1)")
+        c2.execute("INSERT INTO check_items (id,equipment_id,item_name,min_safe,max_safe,input_type)"
+                   " VALUES (1,1,'温度',10,20,'number')")
+        for did, uid in ((10, 1), (11, 7)):
+            c2.execute("INSERT INTO device_connect (id,equipment_id,conn_kind,host,port,unit_id,created_at)"
+                       " VALUES (?,1,'modbus_tcp','h',502,?,?)", (did, uid, "2026-12-07T00:00:00Z"))
+        t0 = "2026-12-07T00:00:00Z"
+        assert store_auto(c2, 1, 1, None, 10, None, 15.0, None, "auto:modbus_tcp:h:u1", ts=t0, unit_id=1)
+        assert store_auto(c2, 1, 1, None, 11, None, 18.0, None, "auto:modbus_tcp:h:u7", ts=t0, unit_id=7), \
+            "第二个站号的值被当成重放丢了（ux_auto_pt 没带站号）"
+        assert not store_auto(c2, 1, 1, None, 11, None, 19.0, None, "auto:modbus_tcp:h:u7", ts=t0, unit_id=7), \
+            "同站号同秒重复仍应判重放"
+        assert c2.execute("SELECT COUNT(*) FROM auto_readings").fetchone()[0] == 2, "应正好两行（一站号一行）"
+        n += 3
+    finally:
+        c2.close()
+        os.remove(tp2)
     say("OK %d/%d" % (n, n))
     return "OK %d/%d" % (n, n)
 

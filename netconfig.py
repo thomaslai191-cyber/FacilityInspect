@@ -135,7 +135,8 @@ def lan_ip() -> str:
                 return "127.0.0.1"
 
 
-def banner(host: str, port: int, data_dir: str, cfg: dict, tries_log: list) -> str:
+def banner(host: str, port: int, data_dir: str, cfg: dict, tries_log: list,
+           backup=None, backup_warn=None) -> str:
     shown = "127.0.0.1" if host in ("0.0.0.0", "") else host
     lines = [
         "=" * 62,
@@ -145,6 +146,14 @@ def banner(host: str, port: int, data_dir: str, cfg: dict, tries_log: list) -> s
         f"[配置] {cfg['config_path']}" + ("   （本次首启自动生成）" if cfg.get("config_created") else ""),
         f"[来源] host={cfg['source']['host']} | port={cfg['source']['port']}",
     ]
+    # R9.2：让厂里 IT 在启动窗口就看到"今天有没有备份"，而不是出事以后才发现没有
+    # "已有" 也是真值，必须先分出来，否则横幅会说"今日已自动备份：已有"这种半截话（12-07 实测）
+    if backup == "已有":
+        lines.append("[备份] 今日已有备份（daily-*），本次未重复创建")
+    elif backup:
+        lines.append(f"[备份] 今日已自动备份：{backup}（滚动保留最近 30 份 daily-*）")
+    if backup_warn:
+        lines.append(f"[备份] ⚠ 自动备份失败（不影响使用，但请尽快手工备份）：{backup_warn}")
     if tries_log and not tries_log[-1].endswith("空闲"):
         lines.append(f"[端口] 顺延记录：{', '.join(tries_log)}")
     elif len(tries_log) > 1:

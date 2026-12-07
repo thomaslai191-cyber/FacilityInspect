@@ -92,7 +92,10 @@ def main() -> int:
 
     cfg = nc.resolve(a.port, a.host)
     port, tries = nc.pick_free_port(cfg["host"], cfg["port"])
-    text = nc.banner(cfg["host"], port, db.DATA_DIR, cfg, tries)
+    # 读 boot.startup() 留下的结果（app.py 导入时已经跑过一次，绝不能在这里再调）
+    _st = getattr(boot, "LAST", {}) or {}
+    text = nc.banner(cfg["host"], port, db.DATA_DIR, cfg, tries,
+                     backup=_st.get("backup"), backup_warn=_st.get("backup_warn"))
     for line in text.split("\n"):
         boot.safe_print(line)
     log_path = nc.write_startup_log(os.path.join(db.DATA_DIR, "logs"), text)

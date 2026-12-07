@@ -178,6 +178,7 @@ GET /api/alerts?since=2026-12-03T14:00:00Z     # since 必填、必须带时区�
 | `CHANGELOG.md` | 每次改动**先加一行**（日期 / 改了什么 / 为什么 / 谁改的），再 `git commit` |
 | `docs/deploy.md` | 装机 5 步、数据在哪、怎么搬机器、端口被占怎么办 |
 | `docs/collectors.md` | 采集怎么配：RS485/Modbus 站号与寄存器、设备推送、Daikin 接口、只读铁律 |
+| `docs/upgrade.md` | **换新版会不会丢数据、怎么回滚**（给厂里 IT，中英双语） |
 | `docs/deploy.md` | 外网访问（Cloudflare Named Tunnel + Access）的操作与排障手册（B 段做完补） |
 | `scripts/backup.sh` | 备份与保留策略、恢复步骤、定时任务三种挂法 |
 

@@ -12,6 +12,7 @@
 注：所有 min_safe/max_safe 是 厂方 12-03 指定的**占位值**，上线前必须由厂务确认。
 """
 import argparse
+import sys
 import datetime as dt
 import json
 import os
@@ -383,14 +384,61 @@ def seed_preset_named(conn, fids, name, dir_path=None):
     return ntpl, 0, None, None, 0
 
 
+def _backup_before_reset():
+    """破坏性动作前的强制备份；备份不成就别动数据。"""
+    try:
+        import os as _os
+        import sqlite3 as _sq
+        root = _os.path.dirname(_os.path.abspath(db.DB_PATH))
+        bdir = _os.path.join(_os.path.dirname(root), "backups")
+        _os.makedirs(bdir, exist_ok=True)
+        ts = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        dst_path = _os.path.join(bdir, "pre-reset-%s.db" % ts)
+        src = _sq.connect(db.DB_PATH)
+        dst = _sq.connect(dst_path)
+        with dst:
+            src.backup(dst)
+        n_src = src.execute("SELECT COUNT(*) FROM readings").fetchone()[0]
+        n_dst = dst.execute("SELECT COUNT(*) FROM readings").fetchone()[0]
+        src.close()
+        dst.close()
+        if n_src != n_dst:
+            say("RESET|aborted|备份行数对不上（%d 原 ≠ %d 备）" % (n_src, n_dst))
+            return None
+        return dst_path
+    except Exception as e:
+        say("RESET|aborted|备份异常：%s" % str(e)[:80])
+        return None
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--reset", action="store_true", help="重建示例读数（清空 readings）")
+    ap.add_argument("--reset", action="store_true",
+                    help="重建示例读数（会 DELETE FROM readings）——必须同时给 --yes")
+    ap.add_argument("--yes", action="store_true",
+                    help="确认执行破坏性动作；没有它 --reset 只报告不删")
     ap.add_argument("--preset", default="demo",
                     help="预置包：empty=零机器+族模板；demo=6 台演示设备（默认）；其它名字=读 presets/<名字>.json 的自备包")
     ap.add_argument("--preset-dir", default=None, help="自备包的 co-items.json 所在目录")
     a = ap.parse_args()
     conn = db.connect()
+    if a.reset:
+        # R9（内部工单）：`seed --reset` 是**全场唯一能删掉用户记录的路径**
+        # （下面那句 `DELETE FROM readings`）。误敲一次，厂里几个月的点检历史就没了，
+        # 而且不会报错 —— 它会"成功地"给你重造一批示例数据。所以：
+        #  · 没有 --yes 一律不执行，只报告将删多少行；
+        #  · 执行前必须备份成功（SQLite backup API），备份失败直接拒绝。
+        n = conn.execute("SELECT COUNT(*) FROM readings").fetchone()[0]
+        if not a.yes:
+            say("RESET|refused|将删除 %d 行读数（含真实点检记录），需 --yes 确认" % n)
+            conn.close()
+            return 2
+        bkp = _backup_before_reset()
+        if not bkp:
+            say("RESET|aborted|备份失败，拒绝删除任何数据")
+            conn.close()
+            return 1
+        say("RESET|backup=%s|将删除 %d 行" % (bkp, n))
     made, skipped, main_start, hist_start, bilingual = seed(
         conn, reset=a.reset, preset=a.preset, preset_dir=a.preset_dir)
     if a.preset == "empty":
@@ -411,7 +459,8 @@ def main():
     say(f"main_window={main_start} (+{DAYS}d); cumulative_backfill_from={hist_start}")
     say(f"wrote={made} skipped={skipped} DB={db.DB_PATH}")
     conn.close()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

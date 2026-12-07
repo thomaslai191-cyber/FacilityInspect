@@ -172,7 +172,11 @@ CREATE TABLE IF NOT EXISTS auto_readings (
   source TEXT NOT NULL, raw_value TEXT,
   host_ip TEXT, unit_id INTEGER      -- R5 冗余列：写入时从 device_connect 带过来
 );
-CREATE UNIQUE INDEX IF NOT EXISTS ux_auto_pt ON auto_readings(equipment_id, check_item_id, ts);
+-- R3/R8 修正（12-07 演练撞出来）：去重键必须带站号。
+-- 旧键 (equipment_id, check_item_id, ts) 在"一台机两个站号报同一个检查项"时，
+-- 第二个站号的行会被当成重放 **静默丢弃** —— 等于多站号支持只建了档案、数据仍然丢。
+-- COALESCE(unit_id,0)：设备主动推送等没有站号的行照旧按秒去重。
+CREATE UNIQUE INDEX IF NOT EXISTS ux_auto_pt ON auto_readings(equipment_id, check_item_id, ts, COALESCE(unit_id,0));
 CREATE INDEX IF NOT EXISTS ix_auto_tpl_ts    ON auto_readings(equipment_id, item_template_id, ts);
 CREATE INDEX IF NOT EXISTS ix_auto_ts        ON auto_readings(ts);
 CREATE INDEX IF NOT EXISTS ix_auto_dev       ON auto_readings(device_id, ts);
@@ -381,6 +385,14 @@ def migrate(conn: sqlite3.Connection) -> list:
         if not has_column(conn, "auto_readings", col):
             conn.execute("ALTER TABLE auto_readings ADD COLUMN " + col + " " + typ)
             added.append("auto_readings." + col)
+    # R3/R8 修正（12-07 演练撞出来）：去重键必须带站号，否则"一台机两个站号报同一个检查项"时
+    # 第二个站号的行会被当成重放**静默丢弃** —— 多站号支持就只剩档案、数据照丢。
+    # 放在补列之后：新键要用 unit_id，列还没加就重建会失败。
+    ix = conn.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name='ux_auto_pt'").fetchone()
+    if ix and ix[0] and "COALESCE(unit_id" not in ix[0]:
+        conn.execute("DROP INDEX ux_auto_pt")
+        conn.executescript(SCHEMA)      # 用新 DDL 重建同名索引（IF NOT EXISTS 语义安全）
+        added.append("ux_auto_pt 唯一键加入站号")
     # collect_config 是单行表：建表后必须插出那一行，否则读不到默认值（12-07 副本库实测撞到）
     if not conn.execute("SELECT 1 FROM collect_config WHERE id=1").fetchone():
         conn.execute("INSERT INTO collect_config (id, updated_at) VALUES (1, ?)", (_utc_iso(),))

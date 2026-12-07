@@ -35,6 +35,9 @@
     </div>
     <div class="row" style="margin-top:8px">
       <label class="muted"><input type="checkbox" id="withAuto"> <span data-i18n="chart.withAuto"></span></label>
+      <!-- R8：站号线多于 6 条时默认折叠，这里给一个"全部展开" -->
+      <label class="muted" id="expandWrap" style="display:none"><input type="checkbox" id="expandUnits">
+        <span data-i18n="chart.expandUnits"></span></label>
       <span class="muted" id="autoHint"></span>
     </div>
     <div class="row" style="margin-top:10px">
@@ -70,6 +73,7 @@
 const BAND = {line:'#16a34a', fill:'rgba(0,180,0,0.12)', bad:'#dc2626', good:'#1d4ed8'};
 const GAP = '#f59e0b';
 let days = 7, selEq = null, data = null, charts = [], AUTO = {};
+let AUTO_UNITS = {};   // R8：key = 设备-检查项 → [{unit,label,points[]}]（上一轮只写了注释没写声明，页面直接 ReferenceError）
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 // 必须用本地日期：toISOString() 是 UTC，在 KL 00:00–07:59 之间会比本地日小一天，
@@ -109,21 +113,74 @@ async function loadAuto(){
   document.getElementById('autoHint').textContent = t('chart.autoN', {n: (r.items || []).length});
 }
 
+async function loadUnits(d, toISO) {
+  // R8：自动值按**站号**取。一台机挂 2–3 个从站时挤在一条线上，就看不出是谁报的。
+  // 只在"含自动序列"打开时取；请求数封顶，避免几十张图各发一次把服务打满。
+  AUTO_UNITS = {};
+  const pairs = [];
+  (d.equipment || []).forEach(eq => (eq.items || []).forEach(it => {
+    if ((it.points || []).length) pairs.push([eq.equipment_id, it.check_item_id]);
+  }));
+  const cap = Math.min(pairs.length, 40);
+  await Promise.all(pairs.slice(0, cap).map(async pr => {
+    try {
+      const u = await (await fetch('/api/auto/series-units?equipment_id=' + pr[0]
+        + '&check_item_id=' + pr[1] + '&days=' + days + '&date=' + (toISO || todayISO())
+        + '&lang=' + PI_LANG)).json();
+      if (u.units && u.units.length) AUTO_UNITS[pr[0] + '-' + pr[1]] = u.units;
+    } catch (e) { /* 取不到就退回聚合线，不让图表主体失败 */ }
+  }));
+}
+
+function fullDate(mmdd){
+  // labels 是 "MM-DD"，序列键是完整日期；跨年时按当前年补（够用且不骗人）
+  const y = (typeof range === 'function' && range().to) ? String(range().to).slice(0,4) : new Date().getFullYear();
+  return y + '-' + mmdd;
+}
+
 function todayISO(){ const d=new Date(); return iso(d); }
 
 function lineChart(canvas, item, pts, eq){
-  const labels = pts.map(p=>p.date.slice(5));
+  // R8：x 轴日期必须覆盖"人工 + 各站号自动"的并集。
+  // 只用人工日期会让自动线整条消失（工人 12-01..03 填、设备 12-05..07 报，
+  // 图上一条点都画不出来，看起来像"设备没数据"）—— 12-07 演练实测撞到。
+  const keySet = new Set(pts.map(p => p.date));
+  const ukey = eq.equipment_id + '-' + item.check_item_id;
+  (AUTO_UNITS[ukey] || []).forEach(su => (su.points || []).forEach(p => keySet.add(String(p.date).slice(0, 10))));
+  const dates = Array.from(keySet).sort();
+  const labels = dates.map(d => d.slice(5));
+  const vmap = {};
+  pts.forEach(p => { vmap[p.date] = p; });
   const ds = bandDatasets(labels, item).concat([{
     label: item.item_name + (item.unit ? ' (' + item.unit + ')' : ''),
-    data: pts.map(p=>p.value_number), borderColor:BAND.good, backgroundColor:BAND.good, tension:.25,
-    borderWidth:2, order:1,
-    pointRadius: pts.map(p=>p.is_out_of_range?6:3),
-    pointBackgroundColor: pts.map(p=>p.is_out_of_range?BAND.bad:'#2563eb'),
-    pointBorderColor: pts.map(p=>p.is_out_of_range?'#7f1d1d':'transparent'),
+    data: dates.map(d => vmap[d] ? vmap[d].value_number : null), borderColor:BAND.good, backgroundColor:BAND.good, tension:.25,
+    borderWidth:2, order:1, spanGaps:true,
+    pointRadius: dates.map(d => vmap[d] && vmap[d].is_out_of_range ? 6 : (vmap[d] ? 3 : 0)),
+    pointBackgroundColor: dates.map(d => vmap[d] && vmap[d].is_out_of_range ? BAND.bad : '#2563eb'),
+    pointBorderColor: dates.map(d => vmap[d] && vmap[d].is_out_of_range ? '#7f1d1d' : 'transparent'),
     pointHoverRadius: 8
   }]);
   const key = eq.equipment_id + '-' + item.check_item_id;
-  if (window.WITH_AUTO && AUTO[key]) {
+  // R8：优先按站号拆线（虚线=自动，实线=人工，**绝不平均成一条**）
+  const us = (window.WITH_AUTO && AUTO_UNITS[key]) ? AUTO_UNITS[key] : null;
+  if (us && us.length) {
+    const COLORS = ['#7c3aed', '#0ea5e9', '#f97316', '#16a34a', '#dc2626', '#0891b2', '#a21caf', '#65a30d'];
+    const fold = !window.EXPAND_UNITS && us.length > 6;
+    const show = fold ? us.slice(0, 6) : us;
+    show.forEach((su, i) => {
+      const map = {};
+      (su.points || []).forEach(p => { map[String(p.date).slice(0, 10)] = p.value; });
+      ds.push({label: (item.item_name || '') + ' · ' + su.label,
+               data: labels.map(d => (map[fullDate(d)] !== undefined ? map[fullDate(d)] : null)),
+               borderColor: COLORS[i % COLORS.length], borderDash:[5,3],
+               borderWidth:2, pointRadius:0, spanGaps:true, fill:false, order:2});
+    });
+    if (fold) {
+      ds.push({label: t('chart.unitsFold', {n: us.length - 6}), data: labels.map(()=>null),
+               borderColor:'transparent', pointRadius:0, showLine:false});
+      const w = document.getElementById('expandWrap'); if (w) w.style.display = '';
+    }
+  } else if (window.WITH_AUTO && AUTO[key]) {
     const a = AUTO[key];
     ds.push({label: t('chart.autoSeries') + ' · ' + (a.last_value == null ? '—' : a.last_value) +
                    (a.unit ? ' ' + a.unit : ''),
@@ -202,6 +259,9 @@ async function load(){
   const q = new URLSearchParams({from:r.from, to:r.to, lang:PI_LANG});
   if (selEq) q.set('equipment_id', selEq);
   data = await (await fetch('/api/readings?' + q)).json();
+  // R8：?units=0 是**反证开关** —— 关掉按站号拆分，两条线会重新合成一条（12-07 用来复现原症状）
+  window.SKIP_UNITS = new URLSearchParams(location.search).get('units') === '0';
+  if (window.WITH_AUTO && !window.SKIP_UNITS) { await loadUnits(data, r.to); }
   $('#charts').innerHTML = '';
   data.equipment.forEach(eq => {
     eq.items.forEach(it => {
@@ -276,6 +336,9 @@ function bootBtns(eq){
     days=+b.dataset.days; $('#from').value=''; $('#to').value='';
     document.querySelectorAll('.rng').forEach(x=>x.classList.toggle('on', x===b)); load(); });
   $('#withAuto').onchange = () => load();
+  // R8：折叠状态变了要重画
+  window.EXPAND_UNITS = false;
+  $('#expandUnits').onchange = () => { window.EXPAND_UNITS = $('#expandUnits').checked; load(); };
   $('#applyCk').onclick = ()=>{ if($('#from').value&&$('#to').value){ document.querySelectorAll('.rng').forEach(x=>x.classList.remove('on')); load(); } };
   $('#ptClose').onclick = ()=> $('#pt').close();
   if (selEq) mark();
